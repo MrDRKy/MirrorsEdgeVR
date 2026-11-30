@@ -1,0 +1,59 @@
+﻿name: Bug report
+description: Report a problem with the mod
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Mod version
+    validations:
+      required: true
+  - type: input
+    id: headset
+    attributes:
+      label: Headset
+    validations:
+      required: true
+  - type: dropdown
+    id: connection
+    attributes:
+      label: Connection
+      options: [Link, Air Link, Steam Link, Virtual Desktop, Other]
+    validations:
+      required: true
+  - type: input
+    id: runtime
+    attributes:
+      label: OpenXR runtime
+      description: Copy the OpenXR runtime line from mevr_host.log, if available.
+  - type: dropdown
+    id: game
+    attributes:
+      label: Game edition
+      options: [Steam, GOG, EA, Other]
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the level and what you did.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: Save diagnostics from the VR menu and attach the folder after reviewing it for private information. See the README for details.

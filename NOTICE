@@ -1,0 +1,27 @@
+Third-party notices for Mirror's Edge VR
+
+OpenXR SDK 1.1.63: headers, loader source and the x64 static loader library. Copyright (c)
+2017-2026 The Khronos Group Inc. and other contributors. The SDK and loader
+include Apache-2.0 and Apache-2.0 OR MIT licensed material; see the licenses
+and notices in third_party/openxr and the notices in the individual files.
+Source: https://github.com/KhronosGroup/OpenXR-SDK/tree/release-1.1.63
+The included loader was built from commit f2448a8797c85814aa892efc1ab8707900fbcc78.
+
+OpenXR SDK build modules include BSD-3-Clause and Boost Software License 1.0
+material; see third_party/openxr/LICENSES and the notices in those files.
+The bundled sanitizers-cmake modules are MIT-licensed, copyright 2013 Matthew
+Arsenault and 2015-2016 RWTH Aachen University; see
+third_party/openxr/src/external/sanitizers-cmake/LICENSE.
+
+ViGEmClient: client source and headers. Copyright (c) 2018 Benjamin
+Höglinger-Stelzer. MIT License; see third_party/ViGEmClient/LICENSE.
+Source: https://github.com/nefarius/ViGEmClient
+
+Finger data in core/me_fingers_data.hpp is derived from the Mirror's Edge VR
+mod by letsgosportsteam. Copyright (c) 2026 letsgosportsteam. MIT License;
+see third_party/mevr-upstream/LICENSE.
+Source: https://github.com/letsgosportsteam/mirrors-edge-vr-mod
+
+JsonCpp, included in the OpenXR loader: Copyright (c) 2007-2010 Baptiste
+Lepilleur and The JsonCpp Authors; public domain or MIT. Portions copyright
+(c) 2016 InfoTeCS JSC. See third_party/openxr/licenses/JSONCPP-LICENSE.

@@ -1,0 +1,10 @@
+/build/
+*.pdb
+*.obj
+*.log
+*.exe
+*.dll
+*.ilk
+*.exp
+*.lib
+!third_party/openxr/x64/openxr_loader.lib
