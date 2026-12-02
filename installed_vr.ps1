@@ -2,10 +2,12 @@
 param(
     [Parameter(Mandatory, ParameterSetName = 'Install')][switch]$Install,
     [Parameter(Mandatory, ParameterSetName = 'Uninstall')][switch]$Uninstall,
+    [Parameter(Mandatory, ParameterSetName = 'Requirements')][switch]$RequirementsOnly,
     [Parameter(ParameterSetName = 'Install')][Parameter(ParameterSetName = 'Uninstall')][string]$Game = '',
     [Parameter(ParameterSetName = 'Install')][string]$PairDir,
     [Parameter(ParameterSetName = 'Install')][Parameter(ParameterSetName = 'Uninstall')][string]$DesktopDirectory = [Environment]::GetFolderPath('DesktopDirectory'),
     [Parameter(ParameterSetName = 'Install')][switch]$ReplaceExistingDll,
+    [Parameter(ParameterSetName = 'Install')][switch]$InstallRequirements,
     [Parameter(ParameterSetName = 'Uninstall')][switch]$RemoveSavedBuilds,
     # для тестов: папка настроек игры (Documents\EA Games\Mirror's Edge\TdGame\Config)
     [Parameter(ParameterSetName = 'Install')][Parameter(ParameterSetName = 'Uninstall')][string]$ConfigDir = ''
@@ -62,6 +64,12 @@ function Test-VcRuntime {
 }
 
 function Test-ViGEmBus { return [bool](Get-Service -Name ViGEmBus -ErrorAction SilentlyContinue) }
+if ($RequirementsOnly) {
+    . (Join-Path $PSScriptRoot 'tools\Install-Requirements.ps1')
+    $missing=@(Install-MevrRequirements (Join-Path $PSScriptRoot 'redist'))
+    if ($missing.Count) { Write-Host 'BEFORE PLAYING, INSTALL:'; $missing | ForEach-Object { Write-Host $_ }; exit 1 }
+    exit 0
+}
 
 $mutex = [Threading.Mutex]::new($false, 'Local\MirrorEdgeVRInstallAndLaunch')
 $locked = $false
@@ -203,22 +211,6 @@ try {
     }
 
     $shell = New-Object -ComObject WScript.Shell
-    if (-not $insideUpdate) {
-        $owned=$null
-        foreach ($entry in @(Get-ChildItem -LiteralPath $DesktopDirectory -Filter "Mirror's Edge VR*.lnk" -File)) {
-            if ($entry.Name -notmatch "^Mirror's Edge VR(?: \([1-9][0-9]*\))?\.lnk$") { continue }
-            $existing=$shell.CreateShortcut($entry.FullName)
-            if ($existing.TargetPath -eq $launcher -or $existing.TargetPath -eq $legacyLauncher) { $owned=$entry.FullName; break }
-        }
-        if ($owned) { $shortcutPath=$owned } else {
-            for ($number=0; $number -lt 1000; $number++) {
-                $name=if ($number -eq 0) { "Mirror's Edge VR.lnk" } else { "Mirror's Edge VR ($number).lnk" }
-                $candidate=Join-Path $DesktopDirectory $name
-                if (-not (Test-Path -LiteralPath $candidate)) { $shortcutPath=$candidate; break }
-            }
-            if ($number -ge 1000) { throw 'Could not find an available desktop shortcut name.' }
-        }
-    }
     $shortcut = $shell.CreateShortcut($shortcutPath)
     $updateGame = $previous.Game -ne $Game -or $previous.DllHash -ne $dllHash -or $installedHash -ne $dllHash
     $updateState = $updateGame -or $previous.HostHash -ne $hostHash
@@ -247,8 +239,9 @@ try {
             & (Join-Path $PSScriptRoot 'install.ps1') @installGame
         }
         Check-Pair $pinned $Game -Installed
-        if (-not $insideUpdate -and $shortcut.TargetPath -ne $launcher) {
+        if (-not $insideUpdate) {
             $shortcut.TargetPath = $launcher
+            $shortcut.Arguments = ''
             $shortcut.WorkingDirectory = $PSScriptRoot
             $shortcut.Save()
         }
@@ -274,19 +267,14 @@ try {
         throw
     }
 
-    # --- Requirements (do not block the install) ---
+    # Requirements are installed only on explicit player installation, never during updates or tests.
     $missing = @()
-    if (-not (Test-VcRuntime)) {
-        $missing += "Microsoft Visual C++ Redistributable 2015-2022 (x64): $vcLink"
-    }
-    if (-not (Test-ViGEmBus)) {
-        Write-Host ''
-        Write-Host 'ViGEmBus driver is not installed. Without it the stick and buttons do not work in game.'
-        $redist = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'redist') -Filter 'ViGEmBus*.exe' -ErrorAction SilentlyContinue)
-        if ($redist.Count -gt 0 -and (Read-YesNo "Run the bundled driver installer $($redist[0].Name) now?")) {
-            Start-Process -FilePath $redist[0].FullName -Wait
-        }
-        if (-not (Test-ViGEmBus)) { $missing += "ViGEmBus driver (stick and buttons): $vigemLink" }
+    if ($InstallRequirements -and -not $insideUpdate) {
+        . (Join-Path $PSScriptRoot 'tools\Install-Requirements.ps1')
+        $missing = @(Install-MevrRequirements (Join-Path $PSScriptRoot 'redist'))
+    } else {
+        if (-not (Test-VcRuntime)) { $missing += 'Microsoft Visual C++ Redistributable (x64)' }
+        if (-not (Test-ViGEmBus)) { $missing += 'ViGEmBus driver (stick and buttons)' }
     }
     Write-Host ''
     Write-Host "Done. Start Mirror's Edge VR with the desktop shortcut: $shortcutPath"

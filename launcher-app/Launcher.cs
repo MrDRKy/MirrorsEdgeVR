@@ -283,6 +283,7 @@ sealed class Launcher : Form {
     async Task<bool> RunInstall() {
         if (!File.Exists(Path.Combine(game.Text,@"Binaries\MirrorsEdge.exe"))) { if (Value("--test-install")==null) MessageBox.Show(this,"Choose the folder containing Binaries\\MirrorsEdge.exe."); return false; }
         string arguments="-Install -Game " + Quote(game.Text);
+        if (Value("--test-install")==null) arguments += " -InstallRequirements";
         if (Value("--test-install")!=null) {
             string desktop=Value("--test-desktop"), config=Value("--test-config");
             if (desktop==null || config==null) return false;
@@ -303,7 +304,7 @@ sealed class Launcher : Form {
         if (Has(o,"Close Mirror's Edge") || Has(o,"already running")) return "Mirror's Edge or the VR host is already running.\n\nWhat to do: close the game (and any other Mirror's Edge VR window), wait a few seconds and try again.";
         if (Has(o,"MirrorsEdge.exe was not found")) return "The game was not found in the saved folder. It may have been moved or uninstalled.\n\nWhat to do: "+(play ? "click Uninstall, then Install and choose the folder that contains Binaries\\MirrorsEdge.exe." : "choose the folder that contains Binaries\\MirrorsEdge.exe.");
         if (Has(o,"Game folder not given") || Has(o,"Game folder not found") || Has(o,"No game folder selected")) return "The game folder was not found.\n\nWhat to do: click Browse and choose the folder that contains Binaries\\MirrorsEdge.exe.";
-        if (Has(o,"Visual C++ Redistributable")) { link=VcLink; return "Microsoft Visual C++ Redistributable 2015-2022 (x64) is not installed, and the VR host cannot start without it.\n\nWhat to do: install it from\n"+VcLink+"\nand try again."; }
+        if (Has(o,"Visual C++ Redistributable")) return "Microsoft Visual C++ Redistributable (x64) is missing. Run redist\\vc_redist.x64.exe from the extracted package and try again.";
         if (Has(o,"update is in progress")) return "An update is in progress.\n\nWhat to do: wait for it to finish, then try again.";
         if (Has(o,"interrupted update")) return "An earlier update was interrupted.\n\nWhat to do: close the launcher and open MirrorsEdgeVR.exe again; it restores the previous version automatically.";
         if (Has(o,"install record is damaged") || Has(o,"VR files did not pass") || Has(o,"saved VR files were changed") || Has(o,"Run Install-MirrorEdgeVR.cmd first") || Has(o,"VR files changed while copying")) return "The installed VR files are missing or were changed (an antivirus may have touched them).\n\nWhat to do: click Uninstall, then Install again. If it repeats, check that your antivirus did not quarantine files from this folder.";
@@ -320,7 +321,7 @@ sealed class Launcher : Form {
     }
     async Task<bool> RunScript(string arguments, bool showOutput) {
         string output=""; int code=1; bool play=arguments.Length==0; var busyControls=new List<Control>();
-        if (play && Value("--test-result")==null && !ViGEmInstalled() && MessageBox.Show(this,"The ViGEmBus driver is not installed. Without it the stick and buttons will not work in the game.\n\nGet it from:\n"+VigemLink+"\n\nStart the game anyway? (No opens the download page.)","Mirror's Edge VR",MessageBoxButtons.YesNo,MessageBoxIcon.Warning)!=DialogResult.Yes) { Open(VigemLink); return false; }
+        if (play && Value("--test-result")==null && !await RunScript("-RequirementsOnly",true)) return false;
         if (play) ApplyLanguage();
         SetBusy(true,busyControls);
         try { await Task.Run(delegate { var p=new Process(); p.StartInfo=new ProcessStartInfo("powershell.exe", "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "+Quote(Path.Combine(root,"installed_vr.ps1"))+" "+arguments) { UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,WorkingDirectory=root }; p.Start(); var err=p.StandardError.ReadToEndAsync(); output=p.StandardOutput.ReadToEnd(); p.WaitForExit(); output += err.Result; code=p.ExitCode; }); }

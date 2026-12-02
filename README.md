@@ -1,4 +1,4 @@
-# Mirror's Edge VR
+﻿# Mirror's Edge VR
 
 Mirror's Edge (2008) full-body VR mod by MrDRKy.
 
@@ -15,7 +15,7 @@ Quest 3 with Link or Air Link using the Meta runtime has been tested. Steam Link
 
 ## Installation
 
-1. Install the [ViGEmBus driver](https://github.com/nefarius/ViGEmBus/releases/latest) (needed for the stick and buttons) and the [Visual C++ x64 runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe) if you don't have them. The launcher warns you if either is missing.
+1. The release includes the ViGEmBus driver and Visual C++ x64 runtime. During installation, approve the Windows prompts if they are missing. If installation is cancelled, run the installers from the redist folder.
 2. Download `MirrorsEdgeVR-v*.zip` from [GitHub Releases](https://github.com/MrDRKy/MirrorsEdgeVR/releases) and extract it into a permanent folder (not Downloads or a temporary folder).
 3. Run `MirrorsEdgeVR.exe`. It finds the game (Steam, EA or GOG; otherwise pick the folder) — press **Install**, then **Play**. A desktop shortcut is created.
 4. Start your OpenXR runtime first (Meta Quest Link / Air Link, SteamVR or Virtual Desktop), then press **Play**.
@@ -53,6 +53,8 @@ Open an [issue](https://github.com/MrDRKy/MirrorsEdgeVR/issues/new/choose) with 
 To attach diagnostics: in the full VR menu, open the **VR** tab and choose **Save diagnostics** (in this beta the button is still labelled in Russian: «Сохранить диагностику»). This entry is hidden in settings-only mode. The menu reports whether the save succeeded and names the folder. Attach that folder from `%LOCALAPPDATA%\MeVR\diagnostics\` to your report, along with the level, what you did, what you expected and what happened. Review the files before sharing. If saving fails, attach `%LOCALAPPDATA%\MeVR\mevr.log` and `%LOCALAPPDATA%\MeVR\mevr_host.log` manually if they exist. The host and game DLL build timestamps are diagnostic markers, not release versions.
 
 ## Build from source
+
+For the release ZIP, put the official [ViGEmBus 1.22.0 installer](https://github.com/nefarius/ViGEmBus/releases/tag/v1.22.0) and [Microsoft VC++ x64 installer](https://aka.ms/vs/17/release/vc_redist.x64.exe) in `redist/` under their original names. `Build-Release.ps1` verifies their pinned SHA-256 values before including them. Microsoft permits redistribution subject to the Visual Studio license terms. The source archive does not include these installers.
 
 Install Visual Studio 2022 Build Tools with the C++ desktop workload, x86/x64 tools and a Windows SDK. From the root of this source tree run:
 

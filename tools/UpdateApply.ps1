@@ -101,7 +101,7 @@ function Install-MevrUpdate([string]$Root,$Release,[string]$Version,[bool]$Local
     $relativeFiles=New-Object 'System.Collections.Generic.List[string]'
     try {
         Test-MevrZipEntries $archive
-        $allowedReleaseFiles=@('MirrorsEdgeVR.exe','installed_vr.ps1','install.ps1','Install-MirrorEdgeVR.cmd','Launch-MirrorEdgeVR.cmd','Uninstall-MirrorEdgeVR.cmd','Update-MirrorEdgeVR.cmd','VERSION','LICENSE','NOTICE','LICENSES.txt','README.txt','build\game\d3d9.dll','build\host\mevr_host.exe','tools\pair_check.ps1','tools\Find-MirrorsEdge.ps1','tools\VrTutorialText.ps1','tools\headset_test.ps1','tools\Update-MirrorEdgeVR.ps1','tools\UpdateApply.ps1','tools\UpdateZipSafety.ps1','tools\UpdateTransaction.ps1','tools\UpdateChild.ps1')
+        $allowedReleaseFiles=@('MirrorsEdgeVR.exe','installed_vr.ps1','install.ps1','Install-MirrorEdgeVR.cmd','Launch-MirrorEdgeVR.cmd','Uninstall-MirrorEdgeVR.cmd','Update-MirrorEdgeVR.cmd','VERSION','LICENSE','NOTICE','LICENSES.txt','VIGEMBUS-LICENSE.txt','README.txt','build\game\d3d9.dll','build\host\mevr_host.exe','tools\pair_check.ps1','tools\Find-MirrorsEdge.ps1','tools\VrTutorialText.ps1','tools\headset_test.ps1','tools\Update-MirrorEdgeVR.ps1','tools\UpdateApply.ps1','tools\UpdateZipSafety.ps1','tools\UpdateTransaction.ps1','tools\UpdateChild.ps1','tools\Install-Requirements.ps1','redist\vc_redist.x64.exe','redist\ViGEmBus_1.22.0_x64_x86_arm64.exe')
         foreach ($entry in $archive.Entries) {
             $relative=$entry.FullName.Replace('/','\').TrimEnd('\')
             if ($entry.FullName.EndsWith('/') -or $entry.FullName.EndsWith('\')) { continue }

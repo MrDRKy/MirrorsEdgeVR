@@ -29,7 +29,7 @@ New-Item -ItemType Directory -Path $stage | Out-Null
 $package=Join-Path $stage 'package'; New-Item -ItemType Directory -Path $package | Out-Null
 $tempZip=Join-Path $stage 'release.zip'
 try {
-    if (Test-Path -LiteralPath $launcherBuilder -PathType Leaf) { & $launcherBuilder -OutputDirectory (Join-Path $stage 'launcher') }
+    if (Test-Path -LiteralPath $launcherBuilder -PathType Leaf) { & $launcherBuilder -OutputDirectory (Join-Path $stage 'launcher') -EmbedRequirements }
     $backgroundApproved=$false
     $background=Join-Path $SourceRoot 'launcher-app\background.png'
     if (Test-Path -LiteralPath $background -PathType Leaf) { $backgroundApproved=(Get-FileHash -LiteralPath $background -Algorithm SHA256).Hash -eq 'ED53156B37ADA6FD59F893E86D2DA821C1E513633773467C29EE69D5F87A9F9F' }
@@ -38,6 +38,16 @@ try {
         $dest=Join-Path $package $relative
         $null=New-Item -ItemType Directory -Force -Path (Split-Path $dest -Parent)
         Copy-Item -LiteralPath $source -Destination $dest
+        if ($relative -eq 'installed_vr.ps1') {
+            $helper=[IO.File]::ReadAllText((Join-Path $SourceRoot 'tools\Install-Requirements.ps1'))
+            $script=[IO.File]::ReadAllText($dest)
+            $script=$script.Replace(". (Join-Path `$PSScriptRoot 'tools\Install-Requirements.ps1')",$helper)
+            [IO.File]::WriteAllText($dest,$script,[Text.UTF8Encoding]::new($true))
+        }
+        if ($relative -eq 'NOTICE') {
+            $license=Join-Path $SourceRoot 'release\VIGEMBUS-LICENSE.txt'; if (-not (Test-Path -LiteralPath $license -PathType Leaf)) { $license=Join-Path $SourceRoot 'VIGEMBUS-LICENSE.txt' }
+            [IO.File]::AppendAllText($dest,"`r`nViGEmBus 1.22.0: https://github.com/nefarius/ViGEmBus`r`n"+[IO.File]::ReadAllText($license))
+        }
         $bytes=[IO.File]::ReadAllBytes($dest); $hash=(Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash
         if ($relative -eq 'MirrorsEdgeVR.exe' -and $backgroundApproved) {
             # Compressed pixels and signed provenance contain accidental regex
@@ -47,6 +57,17 @@ try {
             $offset=$haystack.IndexOf($needle,[StringComparison]::Ordinal)
             if ($offset -lt 0 -or $haystack.IndexOf($needle,$offset+1,[StringComparison]::Ordinal) -ge 0) { throw 'Launcher must contain exactly one reviewed background.' }
             [Array]::Clear($bytes,$offset,$needle.Length)
+        }
+        if ($relative -eq 'MirrorsEdgeVR.exe' -and (Test-Path -LiteralPath $launcherBuilder -PathType Leaf)) {
+            $latin=[Text.Encoding]::GetEncoding(28591)
+            foreach ($entry in @(@('vc_redist.x64.exe','CC0FF0EB1DC3F5188AE6300FAEF32BF5BEEBA4BDD6E8E445A9184072096B713B'),@('ViGEmBus_1.22.0_x64_x86_arm64.exe','89220A7865076B342892F98865F3499FB7C4CFD673159E89D352C360FD014C6A'))) {
+                $path=Join-Path (Join-Path $SourceRoot 'redist') $entry[0]
+                if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $entry[1]) { throw "Dependency hash mismatch: $path" }
+                $haystack=$latin.GetString($bytes); $needle=$latin.GetString([IO.File]::ReadAllBytes($path))
+                $offset=$haystack.IndexOf($needle,[StringComparison]::Ordinal)
+                if ($offset -lt 0 -or $haystack.IndexOf($needle,$offset+1,[StringComparison]::Ordinal) -ge 0) { throw 'Launcher must contain each pinned dependency once.' }
+                [Array]::Clear($bytes,$offset,$needle.Length)
+            }
         }
         $views=@([Text.Encoding]::GetEncoding(28591).GetString($bytes),[Text.Encoding]::Unicode.GetString($bytes),[Text.Encoding]::BigEndianUnicode.GetString($bytes))
         foreach ($view in $views) {
