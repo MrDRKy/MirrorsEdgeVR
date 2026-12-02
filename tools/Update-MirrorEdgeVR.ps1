@@ -38,6 +38,27 @@ function Compare-Version($A, $B) {
     }
     return 0
 }
+function Get-MevrReleases($Repository,$Current) {
+    $headers=@{'User-Agent'='MirrorsEdgeVR-Updater'}
+    try { $tags=@(Invoke-RestMethod -Uri "https://api.github.com/repos/$Repository/tags?per_page=100" -Headers $headers -TimeoutSec 2 | ForEach-Object { $_ }) }
+    catch {
+        Log "Tag discovery failed: $($_.Exception.Message)"
+        return @(Invoke-RestMethod -Uri "https://api.github.com/repos/$Repository/releases?per_page=100" -Headers $headers -TimeoutSec 2 | ForEach-Object { $_ })
+    }
+    $pending=New-Object 'System.Collections.Generic.List[object]'
+    foreach ($t in $tags) { $name=[string]$t.name; $v=Parse-Version $name; if ($v -and (Compare-Version $v $Current) -gt 0) { $pending.Add(@{name=$name;version=$v}) } }
+    for ($i=0; $i -lt 3 -and $pending.Count -gt 0; $i++) {
+        $highest=0
+        for ($j=1; $j -lt $pending.Count; $j++) { if ((Compare-Version $pending[$j].version $pending[$highest].version) -gt 0) { $highest=$j } }
+        $item=$pending[$highest]; $pending.RemoveAt($highest)
+        try {
+            $name=[Uri]::EscapeDataString([string]$item.name)
+            $release=Invoke-RestMethod -Uri "https://api.github.com/repos/$Repository/releases/tags/$name" -Headers $headers -TimeoutSec 2 -ErrorAction Stop
+            if ($release -and -not $release.draft -and $release.tag_name -ceq $item.name) { return @($release) }
+        } catch { Log "Tag release lookup failed for $($item.name): $($_.Exception.Message)" }
+    }
+    return @()
+}
 $versionPath = Join-Path $root 'VERSION'
 $result = [ordered]@{ currentVersion=''; latestVersion=''; updateAvailable=$false }
 try {
@@ -64,7 +85,7 @@ try {
     if ($FeedOverride) { $releases = @((Get-Content -LiteralPath $FeedOverride -Raw | ConvertFrom-Json) | ForEach-Object { $_ }) }
     else {
         if ($Repository -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') { throw 'Invalid repository.' }
-        $releases = @((Invoke-RestMethod -Uri "https://api.github.com/repos/$Repository/releases?per_page=100" -Headers @{'User-Agent'='MirrorsEdgeVR-Updater'} -TimeoutSec 3) | ForEach-Object { $_ })
+        $releases = @(Get-MevrReleases $Repository $current)
     }
     $best=$current; $bestRelease=$null
     foreach ($release in $releases) {

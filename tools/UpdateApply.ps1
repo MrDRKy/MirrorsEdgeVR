@@ -77,6 +77,13 @@ function Install-MevrUpdate([string]$Root,$Release,[string]$Version,[bool]$Local
     if (-not (Test-Path -LiteralPath $dll -PathType Leaf) -or -not (Test-Path -LiteralPath $marker -PathType Leaf)) { throw 'Installed VR DLL or ownership marker is missing.' }
     $dllHash=(Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash
     if ($dllHash -ine [string]$state.DllHash -or $dllHash -ine ([IO.File]::ReadAllText($marker).Trim())) { throw 'Installed DLL is not the recorded VR DLL; update cancelled.' }
+    if ([string]$state.DllHash -notmatch '^[0-9a-f]{64}$' -or [string]$state.HostHash -notmatch '^[0-9a-f]{64}$') { throw 'Installed pair record is damaged.' }
+    $oldPinned=Join-Path $root ('build\installed-vr\'+$state.DllHash.Substring(0,16)+'-'+$state.HostHash.Substring(0,16))
+    $oldPinnedDll=Join-Path $oldPinned 'game\d3d9.dll'; $oldPinnedHost=Join-Path $oldPinned 'host\mevr_host.exe'
+    if (-not (Test-Path -LiteralPath $oldPinnedDll -PathType Leaf) -or -not (Test-Path -LiteralPath $oldPinnedHost -PathType Leaf) -or (Get-FileHash -LiteralPath $oldPinnedDll).Hash -ine $state.DllHash -or (Get-FileHash -LiteralPath $oldPinnedHost).Hash -ine $state.HostHash) { throw 'Installed pinned pair is missing or damaged; update cancelled.' }
+    $baseDll=Join-Path $root 'build\game\d3d9.dll'; $baseHost=Join-Path $root 'build\host\mevr_host.exe'
+    if (-not (Test-Path -LiteralPath $baseDll -PathType Leaf) -or -not (Test-Path -LiteralPath $baseHost -PathType Leaf)) { throw 'Installed base pair is missing; update cancelled.' }
+    $customPair=((Get-FileHash -LiteralPath $baseDll).Hash -ine $state.DllHash -or (Get-FileHash -LiteralPath $baseHost).Hash -ine $state.HostHash)
     . (Join-Path $root 'tools\Find-MirrorsEdge.ps1')
     $config=if ($TestConfigDir) { [IO.Path]::GetFullPath($TestConfigDir) } else { [IO.Path]::GetFullPath((Get-MirrorsEdgeConfigDir)) }
     $desktop=if ($TestDesktopDirectory) { [IO.Path]::GetFullPath($TestDesktopDirectory) } else { [Environment]::GetFolderPath('DesktopDirectory') }
@@ -128,6 +135,7 @@ function Install-MevrUpdate([string]$Root,$Release,[string]$Version,[bool]$Local
     New-Item -ItemType Directory -Force $journal | Out-Null
     $newExpected=(Get-FileHash -LiteralPath (Join-Path $extract 'build\game\d3d9.dll')).Hash
     $newHostExpected=(Get-FileHash -LiteralPath (Join-Path $extract 'build\host\mevr_host.exe')).Hash
+    if ($customPair) { $newExpected=[string]$state.DllHash; $newHostExpected=[string]$state.HostHash }
     $tutorial=Join-Path $game 'TdGame\Localization\INT\TdGameUI.int'; $tutorialBackup="$tutorial.mevr-backup"
     $oldTutorial=''; $newTutorial=''; $oldTutorialBackup=''; $newTutorialBackup=''
     if (Test-Path -LiteralPath $tutorialBackup -PathType Leaf) { $oldTutorialBackup=(Get-FileHash -LiteralPath $tutorialBackup).Hash; $newTutorialBackup=$oldTutorialBackup }
@@ -178,7 +186,7 @@ function Install-MevrUpdate([string]$Root,$Release,[string]$Version,[bool]$Local
             if ($fileIndex -eq 1 -and $TestFault -eq 'FailAfterFirstFile') { throw 'Injected update failure.' }
             if ($fileIndex -eq 1 -and $TestFault -eq 'CrashAfterFirstFile') { Stop-Process -Id $PID -Force }
         }
-        $installArgs=@('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',(Join-Path $root 'installed_vr.ps1'),'-Install','-Game',$game,'-PairDir',(Join-Path $root 'build'))
+        $installArgs=@('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',(Join-Path $root 'installed_vr.ps1'),'-Install','-Game',$game,'-PairDir',$(if ($customPair) { $oldPinned } else { Join-Path $root 'build' }))
         if ($TestConfigDir) { $installArgs+=@('-ConfigDir',$config) }; if ($TestDesktopDirectory) { $installArgs+=@('-DesktopDirectory',$desktop) }
         $priorInternal=$env:MEVR_UPDATE_INTERNAL; $priorLog=$env:MEVR_UPDATE_CHILD_LOG
         try {
@@ -188,8 +196,8 @@ function Install-MevrUpdate([string]$Root,$Release,[string]$Version,[bool]$Local
         } finally { $env:MEVR_UPDATE_INTERNAL=$priorInternal; $env:MEVR_UPDATE_CHILD_LOG=$priorLog }
         if ($TestFault -eq 'FailAfterInstall') { throw 'Injected post-install failure.' }
         $newState=Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
-        $newDll=(Get-FileHash -LiteralPath (Join-Path $root 'build\game\d3d9.dll')).Hash
-        $newHost=(Get-FileHash -LiteralPath (Join-Path $root 'build\host\mevr_host.exe')).Hash
+        $newDll=$newExpected
+        $newHost=$newHostExpected
         $pinned=Join-Path $root ('build\installed-vr\'+$newDll.Substring(0,16)+'-'+$newHost.Substring(0,16))
         if ($newState.Game -ine $game -or $newState.DllHash -ine $newDll -or $newState.HostHash -ine $newHost -or (Get-FileHash -LiteralPath $dll).Hash -ine $newDll -or ([IO.File]::ReadAllText($marker).Trim()) -ine $newDll -or (Get-FileHash -LiteralPath (Join-Path $pinned 'host\mevr_host.exe')).Hash -ine $newHost) { throw 'Installed update identity mismatch.' }
         Complete-MevrTransaction -JournalDirectory $journal
