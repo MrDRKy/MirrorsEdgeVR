@@ -382,7 +382,7 @@ try {
                 }
             }
         }
-        if (-not $insideUpdate) {
+        if (-not $insideUpdate -and ($shortcut.TargetPath -ne $launcher -or $shortcut.Arguments -ne '' -or $shortcut.WorkingDirectory -ne $PSScriptRoot)) {
             $shortcut.TargetPath = $launcher
             $shortcut.Arguments = ''
             $shortcut.WorkingDirectory = $PSScriptRoot

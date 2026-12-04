@@ -19,12 +19,21 @@ $script:MeIniPath = $null; $script:MeIniBackup = $null
 function Apply-MeSettings {
     if ($env:MEVR_KEEP_SETTINGS) { Write-Host 'game settings: left as they are (MEVR_KEEP_SETTINGS)'; return }
     $ini = Join-Path ([Environment]::GetFolderPath('MyDocuments')) "EA Games\Mirror's Edge\TdGame\Config\TdEngine.ini"
-    if (-not (Test-Path -LiteralPath $ini)) { Write-Host 'game settings: TdEngine.ini not found, nothing changed'; return }
+    if (-not (Test-Path -LiteralPath $ini)) {
+        # No file: the game falls back to defaults with motion blur on. Create a minimal one for this run only.
+        try {
+            New-Item -ItemType Directory -Force -Path (Split-Path $ini) | Out-Null
+            [IO.File]::WriteAllText($ini, "[SystemSettings]`r`nMotionBlur=false`r`nTdMotionBlur=False`r`n", [Text.Encoding]::ASCII)
+            $script:MeIniPath = $ini; $script:MeIniCreated = $true
+            Write-Host 'game settings: TdEngine.ini was missing, created a temporary one without motion blur (removed on exit)'
+        } catch { Write-Warning "game settings: could not create TdEngine.ini: $($_.Exception.Message)" }
+        return
+    }
     $bytes = [IO.File]::ReadAllBytes($ini); $text = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
     $bak = "$ini.mevr-user-settings"
     [IO.File]::WriteAllBytes($bak, $bytes)
     $set = [ordered]@{
-        'ShadowFilterQualityBias' = '1'; 'MaxMultisamples' = '4'; 'FoliageDrawRadiusMultiplier' = '1.000000'; 'TdBicubicFiltering' = 'True'; 'MaxSmoothedFrameRate' = '72'; 'TdMotionBlur' = 'False'; 'MotionBlur' = 'false'
+        'ShadowFilterQualityBias' = '1'; 'MaxMultisamples' = '4'; 'FoliageDrawRadiusMultiplier' = '1.000000'; 'TdBicubicFiltering' = 'True'; 'MaxSmoothedFrameRate' = '72'
         'TEXTUREGROUP_World' = '(MinLODSize=256,MaxLODSize=1024,LODBias=0)'; 'TEXTUREGROUP_WorldNormalMap' = '(MinLODSize=512,MaxLODSize=1024,LODBias=0)'
         'TEXTUREGROUP_WorldSpecular' = '(MinLODSize=256,MaxLODSize=1024,LODBias=0)'; 'TEXTUREGROUP_Character' = '(MinLODSize=512,MaxLODSize=1024,LODBias=0)'
         'TEXTUREGROUP_CharacterNormalMap' = '(MinLODSize=512,MaxLODSize=1024,LODBias=0)'; 'TEXTUREGROUP_CharacterSpecular' = '(MinLODSize=512,MaxLODSize=1024,LODBias=0)'
@@ -46,11 +55,57 @@ function Apply-MeSettings {
         $re = [regex]('(?m)^' + [regex]::Escape($k) + '=[^\r\n]*')
         if ($re.IsMatch($text)) { $text = $re.Replace($text, { param($m) "$k=$($set[$k])" }, 1); $n++ }
     }
+    # A missing key falls back to the game's compatibility defaults, which can
+    # enable TdMotionBlur. Touch only SystemSettings, including duplicate keys.
+    $eol = if ($text.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $sections = [regex]::Matches($text, '(?ims)^\[SystemSettings\][ \t]*\r?\n(?<body>.*?)(?=^\[|\z)')
+    if ($sections.Count -eq 0) {
+        if ($text.Length -and -not $text.EndsWith("`n")) { $text += $eol }
+        $text += "[SystemSettings]${eol}MotionBlur=false${eol}TdMotionBlur=False${eol}"
+        $n += 2
+    } else {
+        for ($i=$sections.Count-1; $i -ge 0; --$i) {
+            $body=$sections[$i].Groups['body']; $value=$body.Value
+            foreach ($pair in @(@('MotionBlur','false'),@('TdMotionBlur','False'))) {
+                $re=[regex]('(?im)^[ \t]*'+[regex]::Escape($pair[0])+'[ \t]*=[^\r\n]*')
+                if ($re.IsMatch($value)) { $value=$re.Replace($value,($pair[0]+'='+$pair[1])) }
+                else { if ($value.Length -and -not $value.EndsWith("`n")) { $value += $eol }; $value += ($pair[0]+'='+$pair[1]+$eol) }
+                $n++
+            }
+            $text=$text.Substring(0,$body.Index)+$value+$text.Substring($body.Index+$body.Length)
+        }
+    }
+    # The game stores in [IniVersion] the timestamps of its own BaseEngine.ini and DefaultEngine.ini. When they do not
+    # match this install (Steam verify/update, ini from another copy) it rebuilds the whole file from defaults at start:
+    # motion blur and low resolution come back and every setting above is lost. Make the values match this install.
+    if ($Game) {
+        $stamps = @()
+        foreach ($rel in @('Engine\Config\BaseEngine.ini', 'TdGame\Config\DefaultEngine.ini')) {
+            $f = Join-Path $Game $rel
+            if (Test-Path -LiteralPath $f -PathType Leaf) { $stamps += ([DateTimeOffset](Get-Item -LiteralPath $f).LastWriteTimeUtc).ToUnixTimeSeconds() }
+        }
+        if ($stamps.Count -eq 2) {
+            $want = "0=$($stamps[0]).000000${eol}1=$($stamps[1]).000000${eol}"
+            $ver = [regex]::Match($text, '(?ims)^\[IniVersion\][ \t]*\r?\n(?<body>.*?)(?=^\[|\z)')
+            if ($ver.Success) {
+                $body = $ver.Groups['body']; $rest = [regex]::Replace($body.Value, '(?im)^[ \t]*[01][ \t]*=[^\r\n]*\r?\n?', '')
+                $text = $text.Substring(0, $body.Index) + $want + $rest + $text.Substring($body.Index + $body.Length)
+            } else {
+                if ($text.Length -and -not $text.EndsWith("`n")) { $text += $eol }
+                $text += "[IniVersion]${eol}${want}"
+            }
+            $n++
+        }
+    }
     [IO.File]::WriteAllBytes($ini, [Text.Encoding]::GetEncoding(28591).GetBytes($text))
     $script:MeIniPath = $ini; $script:MeIniBackup = $bak
     Write-Host "game settings: $n known-good values applied for this run (your file is kept and put back on exit)"
 }
 function Restore-MeSettings {
+    if ($script:MeIniCreated -and $script:MeIniPath -and (Test-Path -LiteralPath $script:MeIniPath)) {
+        try { Remove-Item -LiteralPath $script:MeIniPath -Force; Write-Host 'game settings: temporary TdEngine.ini removed' } catch { Write-Warning "game settings: cleanup failed: $($_.Exception.Message)" }
+        return
+    }
     if ($script:MeIniBackup -and (Test-Path -LiteralPath $script:MeIniBackup)) {
         try { Copy-Item -LiteralPath $script:MeIniBackup -Destination $script:MeIniPath -Force; Write-Host 'game settings: your own file restored' } catch { Write-Warning "game settings: restore failed: $($_.Exception.Message)" }
     }
@@ -68,6 +123,9 @@ Get-ChildItem $hist -Filter "*_mevr.log" | Sort-Object Name -Descending | Select
 Get-ChildItem $hist -Filter "*_mevr_host.log" | Sort-Object Name -Descending | Select-Object -Skip 8 | Remove-Item -Force -ErrorAction SilentlyContinue
 $hostExe = if ($HostExe) { $HostExe } else { "$root\build\host\mevr_host.exe" }
 if (-not (Test-Path $hostExe)) { throw "нет VR-хоста: $hostExe" }
+# Box hands are a development overlay. Do not let an old or edited host profile
+# enable them in ordinary play, including when a pinned older host is retained.
+if (-not $Skate -and $env:MEVR_ALLOW_TEST_HANDS -ne '1') { $env:MEVR_NOHANDS = '1' }
 $h = Start-Process $hostExe -ArgumentList $(if ($Seconds -gt 0) { @('--vpad', '--seconds', ($Seconds + 30)) } else { @('--vpad') }) -WindowStyle Hidden -PassThru
 # даём хосту открыть XR-сессию (лог хоста занят им, читать нельзя)
 Start-Sleep 6

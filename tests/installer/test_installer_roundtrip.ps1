@@ -29,7 +29,7 @@ try {
     # --- package (copies of the real scripts + fake pair) ---
     New-Item -ItemType Directory -Force "$pkg\tools", "$pkg\build\game", "$pkg\build\host", $desk | Out-Null
     foreach ($f in 'installed_vr.ps1', 'install.ps1', 'Install-MirrorEdgeVR.cmd', 'Launch-MirrorEdgeVR.cmd', 'Uninstall-MirrorEdgeVR.cmd') { Copy-Item -LiteralPath (Join-Path $mod $f) -Destination $pkg }
-    foreach ($f in 'pair_check.ps1', 'Find-MirrorsEdge.ps1', 'VrTutorialText.ps1') { Copy-Item -LiteralPath (Join-Path $mod "tools\$f") -Destination "$pkg\tools" }
+    foreach ($f in 'pair_check.ps1', 'Find-MirrorsEdge.ps1', 'VrTutorialText.ps1', 'Install-Requirements.ps1') { Copy-Item -LiteralPath (Join-Path $mod "tools\$f") -Destination "$pkg\tools" }
     [IO.File]::WriteAllText("$pkg\build\game\d3d9.dll", 'vr dll v1')
     [IO.File]::WriteAllText("$pkg\build\host\mevr_host.exe", 'vr host v1')
     [IO.File]::WriteAllText("$pkg\tools\headset_test.ps1", "param([switch]`$Puppet, [switch]`$WideFov, [string]`$HostExe, [string]`$Game)`r`nAdd-Content -LiteralPath `$env:MEVR_INSTALL_WITNESS -Value `"`$Game`"`r`n", [Text.UTF8Encoding]::new($true))
