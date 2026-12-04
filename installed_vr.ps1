@@ -26,6 +26,134 @@ if (-not $ConfigDir) {
                  else { Join-Path $env:USERPROFILE "Documents\EA Games\Mirror's Edge\TdGame\Config" }
 }
 
+function Get-ProfileDefaults {
+    return [ordered]@{
+        'params_live.txt' = @'
+wallKickCling = 0.8
+rollSpin = true
+rollMinFall = 4
+grip.shift_cm = -20
+weapon.weight.on = true
+weapon.support.on = true
+weapon.recoil.on = true
+weapon.recoil.scale = 2
+weapon.recoil.random = 3
+weapon.pickupRadius = 55
+weapon.scope.back = 90
+weapon.scope.up = 9
+weapon.TdWeapon_Pistol_Colt1911.pitch_deg = 8
+weapon.TdWeapon_Pistol_Colt1911.yaw_deg = 0
+meshBack_cm = 26
+arms.length_pct = 115
+arms.shoulderHeight_cm = -5
+arms.raise_cm = 12
+arms.recenter_s = 2
+arms.yawFree_deg = 20
+arms.ikSpeed_pct = 200
+hands.offF_cm = -6.5
+hands.offN_cm = -4.5
+hands.offS_cm = 0.5
+hands.pitch_deg = -5
+hands.yaw_deg = 10
+hands.roll_deg = -10
+hands.scale_pct = 110
+arms.neckBack_cm = 7
+arms.neckDown_cm = 8
+turn.smooth = true
+turn.snapAngleDeg = 60
+turn.smoothSpeedDeg = 180
+button.direct = 0
+'@
+        'menu_host.txt' = @'
+host.hands = 0
+host.haptics = 1
+host.haptic_amp = 100
+host.spec_every = 4
+host.cine_mode = 0
+host.cine_shade = 1
+host.cine_free_deg = 15
+host.cine_tau = 0.6
+host.cine_speed = 45
+host.cine_debug_calib = 0
+host.cine_calib = 0
+host.cine_frame_head = 1
+host.cine_frame = 1
+host.cine_radius_m = 0.15
+host.cine_free_radius_m = 2
+host.cine_max_off_deg = 30
+host.cine_recenter_s = 1
+host.hand_px = 0
+host.hand_py = 0
+host.hand_pz = 0
+host.hand_rx = 0
+host.hand_ry = 0
+host.hand_rz = 0
+'@
+        'cine_modes.ini' = @'
+scene.Tutorial_Spt.InterpData = 1
+scene.Edge_Pt2_Spt.InterpData_8 = 1
+scene.Edge_Pt2_Spt.InterpData_13 = 1
+scene.Escape_Off_CS.InterpData_8 = 1
+scene.Subway_MoPu_Spt.InterpData_8 = 2
+scene.Tutorial_p.Short_CS.InterpData_8 = 2
+'@
+        'glass.ini' = @'
+contactR=120
+punch=200
+txyMin=120
+txyFrac=0.5
+extFrac=0.6
+extNear=60
+enteredWin=0.25
+ram=350
+ramHold=0.25
+handStill=120
+walk=150
+cooldown=0.4
+holdReset=2.0
+teleport=1500
+'@
+        'cineanchor.on' = ''
+        'doorkick.off' = ''
+        'rollmesh.on' = ''
+        'zipclose.on' = ''
+        'swing.throw' = '1'
+        'language.txt' = 'english'
+    }
+}
+
+function Initialize-ProfileAfterUpdate {
+    $dir = Split-Path $gamePathFile
+    $marker = Join-Path $dir 'profile-defaults-013.applied'
+    if (Test-Path -LiteralPath $marker) { return }
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $defaults = Get-ProfileDefaults
+    foreach ($name in $defaults.Keys) {
+        $path = Join-Path $dir $name
+        $backup = "$path.pre-013"
+        $exists = Test-Path -LiteralPath $path -PathType Leaf
+        if ($exists -and -not (Test-Path -LiteralPath $backup)) { Copy-Item -LiteralPath $path -Destination $backup }
+        if (-not $exists) { [IO.File]::WriteAllText($path,$defaults[$name],[Text.UTF8Encoding]::new($false)); continue }
+        if ($name -notin @('params_live.txt','menu_host.txt')) { continue }
+        $current=[IO.File]::ReadAllText($path)
+        $known=@{}
+        foreach ($line in ($current -split "`r?`n")) { if ($line -match '^\s*([^#=]+?)\s*=') { $known[$matches[1].Trim()]=$true } }
+        $result=New-Object 'System.Collections.Generic.List[string]'
+        foreach ($line in ($current -split "`r?`n")) {
+            if ($name -eq 'menu_host.txt' -and $line -match '^\s*host\.hands\s*=') { continue }
+            if ($line -ne '') { $result.Add($line) }
+        }
+        if ($name -eq 'menu_host.txt') { $result.Add('host.hands = 0'); $known['host.hands']=$true }
+        foreach ($line in ($defaults[$name] -split "`r?`n")) {
+            if ($line -match '^\s*([^#=]+?)\s*=' -and -not $known.ContainsKey($matches[1].Trim())) { $result.Add($line); $known[$matches[1].Trim()]=$true }
+        }
+        $temp="$path.pending-013"
+        [IO.File]::WriteAllText($temp,($result -join "`n")+"`n",[Text.UTF8Encoding]::new($false))
+        Move-Item -LiteralPath $temp -Destination $path -Force
+    }
+    [IO.File]::WriteAllText($marker,'1',[Text.UTF8Encoding]::new($false))
+}
+
 function Hash-File([string]$Path) {
     (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
 }
@@ -109,6 +237,7 @@ try {
         }
         if (-not (Test-VcRuntime)) { throw "Microsoft Visual C++ Redistributable 2015-2022 (x64) is required. Install it from $vcLink and start again." }
         if (-not (Test-ViGEmBus)) { Write-Warning "ViGEmBus driver is not installed: stick and buttons will not work in game. Get it from $vigemLink" }
+        Initialize-ProfileAfterUpdate
         & (Join-Path $PSScriptRoot 'tools\headset_test.ps1') -Puppet -WideFov -HostExe $hostExe -Game $previous.Game
         exit $LASTEXITCODE
     }
@@ -215,6 +344,10 @@ try {
     $updateGame = $previous.Game -ne $Game -or $previous.DllHash -ne $dllHash -or $installedHash -ne $dllHash
     $updateState = $updateGame -or $previous.HostHash -ne $hostHash
     $tutorial = Join-Path $Game 'TdGame\Localization\INT\TdGameUI.int'
+    # First installation only: reviewed snapshot of player settings, never overwrite an existing profile.
+    $profileDir = Split-Path $gamePathFile
+    $seedProfile = -not $insideUpdate -and -not (Test-Path -LiteralPath (Join-Path $profileDir 'params_live.txt')) -and -not (Test-Path -LiteralPath (Join-Path $profileDir 'menu_host.txt'))
+    $profileDefaults = Get-ProfileDefaults
     $restore = @{}
     $files = if ($insideUpdate) { @($statePath) } else { @($shortcutPath, $statePath, $gamePathFile) }
     if ($updateGame -and -not $insideUpdate) {
@@ -223,6 +356,7 @@ try {
             (Join-Path $ConfigDir 'TdHudEffects.ini'), (Join-Path $ConfigDir 'TdHudEffects.ini.mevr-backup'),
             (Join-Path $ConfigDir 'TdHudEffects.ini.mevr-created'), $tutorial, "$tutorial.mevr-backup")
     }
+    if ($seedProfile) { foreach ($name in $profileDefaults.Keys) { $files += (Join-Path $profileDir $name) } }
     foreach ($file in $files) {
         $restore[$file] = if (Test-Path -LiteralPath $file -PathType Leaf) { ,([IO.File]::ReadAllBytes($file)) }
     }
@@ -239,6 +373,15 @@ try {
             & (Join-Path $PSScriptRoot 'install.ps1') @installGame
         }
         Check-Pair $pinned $Game -Installed
+        if ($seedProfile) {
+            New-Item -ItemType Directory -Force -Path $profileDir | Out-Null
+            foreach ($name in $profileDefaults.Keys) {
+                $path = Join-Path $profileDir $name
+                if (-not (Test-Path -LiteralPath $path)) {
+                    [IO.File]::WriteAllText($path, $profileDefaults[$name], [Text.UTF8Encoding]::new($false))
+                }
+            }
+        }
         if (-not $insideUpdate) {
             $shortcut.TargetPath = $launcher
             $shortcut.Arguments = ''

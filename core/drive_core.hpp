@@ -10,6 +10,7 @@
 #include <algorithm>
 #include "mevr_math.hpp"
 #include "vr_loco.hpp"
+#include "run_guard.hpp"
 #include <vector>
 #include "balance_rail.hpp"
 #include "balance_assist.hpp"
@@ -59,6 +60,7 @@ struct DriveOut {
     double cy = 0.9, hh = 0.9, r = 0.3;   // центр и размеры капсулы тела Traversal (м): цилиндр pawn подгоняется под них
     bool grounded = false;
     bool crouchWatchdog = false, wdHeld = false, wdSticky = false, wdBtn = false; int wdProf = 0, wdFreeExit = 0; float wdEye = 0;   // страж «маленький» сработал на этом тике (диагностика)
+    bool runGuardFired = false, runGuardGaveUp = false, runGuardRelease = false; mevr::RunGuardDiag runGuardDiag; double rgTarget = 0, rgSpeed = 0, rgEye = 0; bool rgTucked = false, rgRoom = true; bool rgQuiet = false; int rgQuietWhy = 0; double rgQuietTarget = 0, rgQuietSpeed = 0, rgQuietSec = 0, rgScale = 1, rgRunS = 0;   // 02.12: страж молчит при долгом застое — почему   // страж бега (01.12): событие этого тика для лога
     double turnVignette = 0;
     double fwdX = 0, fwdZ = -1;       // курс головы в мире (единичный), для курса контроллера
     bool balActive = false, balDanger = false, balFell = false, balHapticNow = false;   // балка (D58): режим, опасный, упал, вибрация на этом тике
@@ -83,6 +85,8 @@ public:
     SwingBar swBlockedBar_; // 0.7 с запрещён только повторный хват прежней оси, не следующей
     double swGestureAge_ = 1e9, swFlightT_ = 0, swFlightSpeed_ = 0;
     bool climbPrev_ = false;
+    mevr::RunGuard runGuard; bool runGuardOn = true;   // страж бега (01.12, docs/specs/ME_RUN_GUARD_2026_12_01.md); выкл: loco.runGuard=0 в params_live
+    double rgPrevOut_ = 0, rgBodyPre_ = 0, rgLoco_ = 0; bool rgLocoGround_ = true;
     bool swReleaseJump_ = false;
     double swReleaseAge_ = 1e9, swDirV_ = 0;   // возраст жеста на отпускании (лог) и память направления последнего взмаха
     double swPrevBody_ = 0, swBodyV_ = 0, swBodyDir_ = 0; bool swHaveBodyPrev_ = false;   // размах виртуального тела: скорость и память направления вылета
@@ -248,8 +252,10 @@ public:
             else { li.airLock = std::max(li.airLock, swFlightT_); swFlightT_ = std::max(0.0, swFlightT_ - li.dt); }
         }
         loco.vx = (float)trv_.body.vx; loco.vz = (float)trv_.body.vz;
+        rgBodyPre_ = std::hypot(trv_.body.vx, trv_.body.vz); rgLocoGround_ = li.grounded;
         const bool wrote = loco.step(li);
         if (wrote && !trv_.ownsVelocity()) { trv_.body.vx = loco.vx; trv_.body.vz = loco.vz; }
+        rgLoco_ = std::hypot(trv_.body.vx, trv_.body.vz);
         if (rail.set && (balActive_ || balFallT_ > 0)) {   // скорость только вдоль балки, не быстрее нативной; при падении — боковой толчок
             double al = trv_.body.vx * rail.dx + trv_.body.vz * rail.dz; al = std::clamp(al, -kBalSpeed, kBalSpeed);
             const double side = balFallT_ > 0 ? balFallSide_ * kBalFallPush : 0.0;
@@ -368,6 +374,29 @@ public:
             const bool cl = trv_.body.climbing;
             if (cl && !climbPrev_) { trv_.body.vx = 0; trv_.body.vy = 0; trv_.body.vz = 0; }
             climbPrev_ = cl;
+        }
+        if (runGuardOn) {   // 01.12 страж бега: стик+мах, а скорость стоит без законной причины -> отпустить присед, добрать скорость по курсу стика, записать, где терялась скорость
+            mevr::RunGuardIn gi; gi.dt = dt;
+            gi.grounded = trv_.body.grounded; gi.freeMode = trv_.mode() == trav::Traversal::Mode::Free; gi.climbing = trv_.body.climbing; gi.sliding = trv_.slidingNow(); gi.owns = trv_.ownsVelocity();
+            gi.special = swActive_ || zActive_ || balActive_ || balFallT_ > 0 || swFlightT_ > 0;
+            gi.landKeep = trv_.landKeep(); gi.timeScale = tsc;
+            gi.stick = std::min(1.0, std::hypot((double)in.stickL[0], (double)in.stickL[1])); gi.target = loco.targetS; gi.speedScale = trv_.speedScale(); gi.runS = loco.runS; gi.runRef = loco.p.run;
+            gi.vx = trv_.body.vx; gi.vz = trv_.body.vz;
+            {   // курс как у локомоции: стик в осях головы (вбок rx, вперёд wf)
+                const double dx = -wfz * in.stickL[0] + wfx * in.stickL[1], dz = wfx * in.stickL[0] + wfz * in.stickL[1], dl = std::hypot(dx, dz);
+                if (dl > 1e-6) { gi.fx = dx / dl; gi.fz = dz / dl; } else { gi.fx = wfx; gi.fz = wfz; }
+            }
+            gi.wallBlocked = trv_.groundBlocked(); gi.sinceBlock = trv_.sinceGroundBlock(); gi.blockNx = trv_.groundBlockNx(); gi.blockNz = trv_.groundBlockNz();
+            gi.tucked = trv_.body.tucked; gi.crouchHeld = ti.crouch; gi.roomToStand = trv_.roomToStand(); gi.eyeH = in.head.p.y + in.yShift;
+            gi.bodyPreSpeed = rgBodyPre_; gi.prevOutSpeed = rgPrevOut_; gi.locoSpeed = rgLoco_; gi.locoGrounded = rgLocoGround_;
+            const mevr::RunGuardOut go = runGuard.Step(gi);
+            if (go.fired || go.gaveUp) {
+                o.runGuardFired = go.fired; o.runGuardGaveUp = go.gaveUp; o.runGuardRelease = go.release; o.runGuardDiag = go.diag;
+                o.rgTarget = gi.target; o.rgSpeed = std::hypot(gi.vx, gi.vz); o.rgEye = gi.eyeH; o.rgTucked = gi.tucked; o.rgRoom = gi.roomToStand;
+            }
+            if (go.quiet) { o.rgQuiet = true; o.rgQuietWhy = go.quietWhy; o.rgQuietTarget = go.quietTarget; o.rgQuietSpeed = go.quietSpeed; o.rgQuietSec = go.quietSec; o.rgEye = gi.eyeH; o.rgTucked = gi.tucked; o.rgScale = gi.speedScale; o.rgRunS = gi.runS; }
+            if (go.release) trv_.releaseCrouch();
+            if (go.boost) { trv_.body.vx = go.vx; trv_.body.vz = go.vz; loco.vx = (float)go.vx; loco.vz = (float)go.vz; }
         }
         {   // 04.11 зажим в щели (лог 105-119 с): стик вперёд, скорость ~0, сжатая капсула на земле -> сужаем радиус по 2 см до squeezeR; выключатель trv().wedgeRelief=false
             const double spd = std::hypot(trv_.body.vx, trv_.body.vz), sm = std::hypot((double)in.stickL[0], (double)in.stickL[1]);
@@ -559,6 +588,7 @@ public:
         o.feet = {trv_.body.x, trv_.body.c - trv_.body.hh, trv_.body.z};   // низ капсулы (подкат/поджатие ниже/выше «стоячей базы»): цилиндр pawn стоит на нём
         o.cy = trv_.body.c; o.hh = trv_.body.hh; o.r = trv_.body.r;
         o.vel = {trv_.body.vx, trv_.body.vy, trv_.body.vz};
+        rgPrevOut_ = std::hypot(trv_.body.vx, trv_.body.vz);
         o.grounded = trv_.body.grounded;
         o.fwdX = wfx; o.fwdZ = wfz;
         o.swingNear = swNear; o.swingActive = swActive_; o.swingEntered = swEntered; o.swingReleased = swReleased; o.swingThrown = swThrown; o.swingTheta = 0.0;

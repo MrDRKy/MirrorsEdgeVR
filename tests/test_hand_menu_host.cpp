@@ -12,6 +12,21 @@ struct MenuControllerHandTestAccess {
     static void SetReqChk(MenuController& menu,ULONGLONG t){menu.reqChk_=t;}   // изоляция 250 мс-гейта опроса сигналов
 };
 }
+TEST(host_test_hands_default_off_and_explicit_choice_persists) {
+    using namespace mevr;
+    wchar_t temp[MAX_PATH]{}, unique[MAX_PATH]{};
+    CHECK(GetTempPathW(MAX_PATH,temp)>0); CHECK(GetTempFileNameW(temp,L"hdf",0,unique)!=0);
+    CHECK(DeleteFileW(unique)); CHECK(CreateDirectoryW(unique,nullptr));
+    const std::wstring dir=std::wstring(unique)+L"\\\\", path=dir+L"menu_host.txt";
+    MenuController first; MenuControllerHandTestAccess::SetDirectory(first,dir);
+    MenuControllerHandTestAccess::Load(first,path);
+    CHECK_NEAR(first.HostValue("host.hands",0),0,1e-6);
+    first.menu.Find("host.hands")->value=1;
+    MenuControllerHandTestAccess::Apply(first,{MenuEvent::Changed});
+    MenuController second; MenuControllerHandTestAccess::Load(second,path);
+    CHECK_NEAR(second.HostValue("host.hands",0),1,1e-6);
+    std::error_code cleanup; std::filesystem::remove_all(std::filesystem::path(unique),cleanup); CHECK(!cleanup);
+}
 TEST(hand_menu_actual_host_load_migrates_legacy_and_save_keeps_reset) {
     using namespace mevr;
     wchar_t temp[MAX_PATH]{},unique[MAX_PATH]{};CHECK(GetTempPathW(MAX_PATH,temp)>0);CHECK(GetTempFileNameW(temp,L"mha",0,unique)!=0);

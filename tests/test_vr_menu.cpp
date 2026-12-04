@@ -101,8 +101,8 @@ TEST(menu_click_toggle_button_tab_and_disabled) {
     MenuHit b; b.tab = 0; b.item = 0;
     MenuEvent e = m.Click(b); CHECK(e.kind == MenuEvent::Action && e.action == "resume");
     b.item = 1; CHECK(m.Click(b).kind == MenuEvent::None);   // рестарт пока отключён
-    const int vt = (int)m.tabs.size() - 1; m.active = vt; MenuHit t; t.tab = vt; t.item = 0; CHECK(m.Click(t).kind == MenuEvent::Changed); CHECK(m.tabs[vt].items[0].value < 0.5);
-    CHECK(m.Click(t).kind == MenuEvent::Changed); CHECK(m.tabs[vt].items[0].value > 0.5);
+    const int vt = (int)m.tabs.size() - 1; m.active = vt; MenuHit t; t.tab = vt; t.item = 0; CHECK(m.Click(t).kind == MenuEvent::Changed); CHECK(m.tabs[vt].items[0].value > 0.5);
+    CHECK(m.Click(t).kind == MenuEvent::Changed); CHECK(m.tabs[vt].items[0].value < 0.5);
     MenuHit tab; tab.tab = 2; CHECK(m.Click(tab).kind == MenuEvent::TabChanged && m.active == 2);
     CHECK(m.Click(tab).kind == MenuEvent::None);
 }

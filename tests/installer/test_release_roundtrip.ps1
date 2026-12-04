@@ -25,6 +25,17 @@ try {
         throw "Packaged installer failed: $detail"
     }
     if ((Get-FileHash "$game\Binaries\d3d9.dll").Hash -ne (Get-FileHash "$pkg\build\game\d3d9.dll").Hash) { throw 'Wrong installed DLL' }
+    $mevr=Join-Path $env:LOCALAPPDATA 'MeVR'
+    foreach ($entry in @(@('menu_host.txt','host.hands = 0'),@('params_live.txt','hands.offF_cm = -6.5'),@('cine_modes.ini','scene.Tutorial_Spt.InterpData = 1'),@('glass.ini','contactR=120'),@('doorkick.off',''),@('rollmesh.on',''),@('cineanchor.on',''),@('zipclose.on',''),@('swing.throw','1'),@('language.txt','english'))) {
+        $path=Join-Path $mevr $entry[0]
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing default profile file: $($entry[0])" }
+        if ($entry[1] -and -not ([IO.File]::ReadAllText($path).Contains($entry[1]))) { throw "Incorrect default profile: $($entry[0])" }
+    }
+    [IO.File]::WriteAllText((Join-Path $mevr 'menu_host.txt'),"host.hands = 1`n")
+    Remove-Item -LiteralPath (Join-Path $mevr 'rollmesh.on')
+    $reinstall=& powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$pkg\installed_vr.ps1" -Install -Game $game -DesktopDirectory $desktop -ConfigDir $cfg 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "Reinstall failed: $reinstall" }
+    if (([IO.File]::ReadAllText((Join-Path $mevr 'menu_host.txt'))) -ne "host.hands = 1`n" -or (Test-Path (Join-Path $mevr 'rollmesh.on'))) { throw 'Reinstall changed existing player settings' }
     $stub=@'
 param([switch]$Puppet,[switch]$WideFov,[string]$HostExe,[string]$Game)
 [IO.File]::WriteAllText($env:MEVR_TEST_PLAY_WITNESS,$Game)

@@ -958,7 +958,7 @@ int main(int argc, char** argv) {
                     if (!ok) break;
                     XrSwapchainImageWaitInfo swi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO}; swi.timeout = XR_INFINITE_DURATION; xrWaitSwapchainImage(a.sc[e], &swi);
                     a.ctx->CopyResource(a.imgs[e][idx].texture, src[e]);
-                    if (a.handsOn && a.mc.HostValue("host.hands", 1) > 0.5 && a.hands.ready() && cur.mode == 0 && located) {
+                    if (a.handsOn && a.mc.HostValue("host.hands", 0) > 0.5 && a.hands.ready() && cur.mode == 0 && located) {
                         mevr::HandDraw hd[2]; for (int h = 0; h < 2; ++h) { hd[h].valid = (v.aim_valid >> h) & 1u; hd[h].grip = v.hand[h]; hd[h].aim = v.aim_dir[h]; hd[h].closed = v.grip[h]; }
                         mevr::EyeDraw ed; ed.pose = cur.used[e].pose; ed.left = cur.used[e].fov.left; ed.right = cur.used[e].fov.right; ed.up = cur.used[e].fov.up; ed.down = cur.used[e].fov.down;
                         mevr::BoardDraw bdw;

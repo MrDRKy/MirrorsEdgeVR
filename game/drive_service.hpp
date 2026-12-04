@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include "../core/run_witness_schedule.hpp"
 #include "engine.hpp"
 #include "menu_state.hpp"
 #include "tutorial_trace.hpp"
@@ -162,7 +163,22 @@ public:
         if (!(dt > 0.0005)) dt = 1.0 / 72;
         if (dt > 0.1) dt = 0.1;
         mevr::DriveInMail m;
-        const bool have = inMail.Read(&m) && GetTickCount64() - m.stamp_ms < 250;
+        const bool runMailReadOk = inMail.Read(&m);
+        const bool have = runMailReadOk && GetTickCount64() - m.stamp_ms < 250;
+        // Диагностический кандидат: снимок до фильтров остаётся отдельно от эффективного ввода.
+        static const bool runWitnessOn = [] { const char* e = std::getenv("MEVR_RUN_DIAG"); return e && e[0] == '1'; }();
+        static mevr::RunWitnessSchedule runWitnessSchedule(100, 18000);
+        static bool runWitnessLimited = false;
+        const uint64_t runWitnessMs = GetTickCount64();
+        const auto runWitnessAction = runWitnessOn ? runWitnessSchedule.Step(runWitnessMs) : mevr::RunWitnessAction::None;
+        const bool runWitnessSample = runWitnessAction == mevr::RunWitnessAction::Sample;
+        const uint64_t runWitnessFrame = m.source_frame;
+        if (runWitnessAction == mevr::RunWitnessAction::Limit) { runWitnessLimited = true; MevrGameLog("[run-witness] limit=18000; further samples omitted"); }
+        if (runWitnessSample) {
+            const long long age = m.stamp_ms && runWitnessMs >= m.stamp_ms ? (long long)(runWitnessMs - m.stamp_ms) : -1;
+            MevrGameLog("[run-witness-pre] ms=%llu tick=%llu pawn=%08x views_frame=%llu read_ok=%d have=%d age_ms=%lld gp=%d menu=%d driving=%d native=%d phys=%u move=%u dt=%.4f received=(%.3f,%.3f) run=%.3f crouch=%d head=%.3f",
+                (unsigned long long)runWitnessMs, (unsigned long long)ticks, pawn, (unsigned long long)m.source_frame, (int)runMailReadOk, (int)have, age, (int)m.gameplay, (int)g_menuMap.load(), (int)driving_, (int)nativeMove, (unsigned)phys, (unsigned)move, dt, (double)m.in.stickL[0], (double)m.in.stickL[1], (double)m.in.runIntensity, (int)m.in.crouchBtn, m.in.head.p.y + m.in.yShift);
+        }
         for (int i = 0; i < 3; ++i) { sPawnLocPrev_[i] = sPawnLoc_[i]; sPawnLoc_[i] = loc[i]; sPawnVel_[i] = vel[i]; }   // для сверки отставания LocalToWorld в OnPose
         const bool menuMap = g_menuMap.load();   // карта главного меню: тело ведём (правильный рост и курс с первой секунды), но ввод заморожен — ходить нельзя
         if (seenDrive_) ++sinceFirst_;
@@ -402,7 +418,29 @@ public:
         DirectButtonPending(eng); if (driving_) RideTick(eng, pawn); PSeg("до-step");
         if (driving_ && !menuMap && coreActivePrev_) GlassTorsoPreStep(eng, pawn, obs, dt);   // T-16F6A5F3: первый контакт торса с зарегистрированным стеклом — ДО единственного шага ядра
         const bool wasSlopeSliding = core_->trv().slopeSlidingNow();
+        const double runPreScale = runWitnessOn ? core_->trv().speedScale() : 0.0;
+        const bool runPreOwns = runWitnessOn && core_->trv().ownsVelocity();
+        const bool runPreWall = runWitnessOn && core_->trv().groundBlocked();
         const mevr::DriveOut o = core_->step(in, obs);
+        if (runWitnessSample) {
+            const auto& tr = core_->trv(); const auto cd = tr.crouchDiag(); const auto& lo = core_->loco;
+            int32_t hp = 0; const bool hpOk = eng.hpOffset() >= 0 && eng.refl().ReadBytes(pawn + eng.hpOffset(), &hp, sizeof hp);
+            const double wallAge = tr.sinceGroundBlock();
+            MevrGameLog("[run-witness-post] ms=%llu tick=%llu views_frame=%llu effective=(%.3f,%.3f) run=%.3f crouch=%d head=%.3f active=%d grounded=%d mode=%d climb=%d held=%d sticky=%d free=%d hh=%.3f r=%.3f preScale=%.3f preOwns=%d preWall=%d postScale=%.3f target=%.3f runs=%.3f actual_pre_pos=(%.3f,%.3f,%.3f) actual_pre_vel=(%.3f,%.3f,%.3f) loco=(%.3f,%.3f) core_out=(%.3f,%.3f,%.3f) postWall=%d wallAge=%.3f wallNormal=(%.1f,%.1f) postOwns=%d hp=%d hpOk=%d",
+                (unsigned long long)runWitnessMs, (unsigned long long)ticks, (unsigned long long)runWitnessFrame, (double)in.stickL[0], (double)in.stickL[1], (double)in.runIntensity, (int)in.crouchBtn, in.head.p.y + in.yShift, (int)o.active, (int)o.grounded, (int)tr.mode(), (int)tr.body.climbing, (int)cd.held, (int)cd.sticky, cd.freeExit, tr.body.hh, tr.body.r, runPreScale, (int)runPreOwns, (int)runPreWall, tr.speedScale(), (double)lo.targetS, (double)lo.runS, obs.x, obs.feet, obs.z, obs.vx, obs.vy, obs.vz, (double)lo.vx, (double)lo.vz, o.vel.x, o.vel.y, o.vel.z, (int)tr.groundBlocked(), wallAge >= 0 && wallAge < 9999 ? wallAge : -1.0, tr.groundBlockNx(), tr.groundBlockNz(), (int)tr.ownsVelocity(), (int)hp, (int)hpOk);
+        }
+        if (o.runGuardFired || o.runGuardGaveUp) { const auto& g = o.runGuardDiag;   // 01.12 страж бега: что мешало набрать скорость (docs/specs/ME_RUN_GUARD_2026_12_01.md)
+            MevrGameLog("[run-guard] %s | застой %.2f с, цель %.1f м/с, скорость %.2f (мин %.2f макс %.2f) | присед=%d место встать=%d голова %.2f м%s | тиков %d: Traversal срезал %d, срез между тиками %d, локомоции «не на земле» %d, landKeep %d, сжат %d",
+                o.runGuardFired ? u8"помогаю: добор скорости по курсу" : u8"сдался через 2 с: скорость не растёт (вероятно, незамеченная преграда), пауза 2 с",
+                g.stallSec, o.rgTarget, o.rgSpeed, g.minSpeed, g.maxSpeed, (int)o.rgTucked, (int)o.rgRoom, o.rgEye, o.runGuardRelease ? u8", присед отпущен" : "",
+                g.ticks, g.trvCut, g.outsideCut, g.locoAir, g.landKeep, g.tucked); }
+        if (o.rgQuiet) { const int w = o.rgQuietWhy; std::string r;   // 02.12: долгий медленный бег с махом, а страж не помог — какое условие его остановило
+            static const struct { int bit; const char* name; } kW[] = {{1, u8"не свободный режим"}, {2, u8"лазание"}, {4, u8"подкат"}, {8, u8"Traversal ведёт скорость"}, {16, u8"трос/перекладина/балка"}, {32, u8"landKeep"}, {64, u8"замедление времени"},
+                {128, u8"низкая цель"}, {256, u8"разворот"}, {512, u8"стена впереди"}, {1024, u8"намеренный присед"}, {2048, u8"скорость выше порога"}, {4096, u8"идёт разгон"}, {8192, u8"пауза после отказа"}};
+            for (const auto& k : kW) if (w & k.bit) { if (!r.empty()) r += ", "; r += k.name; }
+            if (r.empty()) r = u8"стик/мах/земля мигали";
+            MevrGameLog("[run-guard] молчу: %s | медленно %.1f с, скорость %.2f, цель без множителя %.1f м/с (множитель %.2f), мах %.2f | присед=%d голова %.2f м",
+                r.c_str(), o.rgQuietSec, o.rgQuietSpeed, o.rgQuietTarget, o.rgScale, o.rgRunS, (int)o.rgTucked, o.rgEye); }
         if (o.crouchWatchdog) MevrGameLog("[stuck-crouch] страж: сжат на земле при голове %.2f м (>1.45) — присед отпущен принудительно | held=%d sticky=%d кнопка=%d prof=%d freeStep=%d tutEMC=%d", (double)o.wdEye, (int)o.wdHeld, (int)o.wdSticky, (int)o.wdBtn, o.wdProf, o.wdFreeExit, tutActive_);
         coreActivePrev_ = o.active;   // для гейта pre-step стекла: как в посеве, торс-контакт только при активном ядре
         if (o.active) MoverCarryTick(eng, pawn, o);   // движущаяся опора под ногами везёт игрока (до расчёта цели tl)
@@ -473,7 +511,12 @@ public:
             if (sp >= pk || tAcc - pkT > 0.4) { pk = sp; pkT = tAcc; }
             if (pk >= 4.5 && sp <= 0.6 * pk && tAcc - lastLog > 1.0) { lastLog = tAcc; const auto& lo = core_->loco;
                 MevrGameLog("[speed-drop] %.1f -> %.1f м/с за %.2f с | режим=%d земля=%d climbing=%d slide=%d | стик=%.2f runS=%.2f mem=%.1f memT=%.2f boost=%d | поза: tucked=%d",
-                    pk, sp, tAcc - pkT, (int)core_->trv().mode(), (int)o.grounded, (int)core_->trv().body.climbing, (int)core_->trv().slidingNow(), std::hypot((double)in.stickL[0], (double)in.stickL[1]), (double)lo.runS, (double)lo.mem, (double)lo.memT, (int)lo.boosting, (int)core_->trv().body.tucked); pk = sp; pkT = tAcc; } }
+                    pk, sp, tAcc - pkT, (int)core_->trv().mode(), (int)o.grounded, (int)core_->trv().body.climbing, (int)core_->trv().slidingNow(), std::hypot((double)in.stickL[0], (double)in.stickL[1]), (double)lo.runS, (double)lo.mem, (double)lo.memT, (int)lo.boosting, (int)core_->trv().body.tucked);
+                MevrGameLog("[speed-drop-witness] stick=(%.3f,%.3f) actual_pre=(%.3f,%.3f) core_post=(%.3f,%.3f) wall=%d wallAge=%.3f wallNormal=(%.1f,%.1f) owns=%d",
+                    (double)in.stickL[0], (double)in.stickL[1], obs.vx, obs.vz, o.vel.x, o.vel.z, (int)core_->trv().groundBlocked(), core_->trv().sinceGroundBlock(), core_->trv().groundBlockNx(), core_->trv().groundBlockNz(), (int)core_->trv().ownsVelocity());
+                if (runWitnessOn && !runWitnessLimited) MevrGameLog("[run-witness-drop] ms=%llu tick=%llu views_frame=%llu read_ok=%d have=%d peak=%.3f speed=%.3f elapsed=%.3f effective=(%.3f,%.3f) run=%.3f crouch=%d preScale=%.3f preOwns=%d preWall=%d actual_pre=(%.3f,%.3f) loco=(%.3f,%.3f) core_out=(%.3f,%.3f) postWall=%d postOwns=%d hh=%.3f r=%.3f",
+                    (unsigned long long)runWitnessMs, (unsigned long long)ticks, (unsigned long long)runWitnessFrame, (int)runMailReadOk, (int)have, pk, sp, tAcc - pkT, (double)in.stickL[0], (double)in.stickL[1], (double)in.runIntensity, (int)in.crouchBtn, runPreScale, (int)runPreOwns, (int)runPreWall, obs.vx, obs.vz, (double)lo.vx, (double)lo.vz, o.vel.x, o.vel.z, (int)core_->trv().groundBlocked(), (int)core_->trv().ownsVelocity(), core_->trv().body.hh, core_->trv().body.r);
+                pk = sp; pkT = tAcc; } }
         {   // Проба [run-stall] (30.11, только чтение): стик отклонён >0.6, на земле, скорость <0.8 м/с дольше 0.7 с — «не могу бегать». Пишет состояние ядра, чтобы по логу отделить упор/щель/присед/подкат/блок loco.
             static double stT = 0, lastSt = -9, tAccS = 0; tAccS += dt; const double smag = std::hypot((double)in.stickL[0], (double)in.stickL[1]), spS = std::hypot(o.vel.x, o.vel.z);
             if (o.active && o.grounded && smag > 0.6 && spS < 0.8 && !core_->trv().body.climbing) stT += dt; else stT = 0;
@@ -607,7 +650,9 @@ public:
         { const double jump3 = std::sqrt(double(tl[0] - loc[0]) * (tl[0] - loc[0]) + double(tl[1] - loc[1]) * (tl[1] - loc[1]) + double(tl[2] - loc[2]) * (tl[2] - loc[2]));
           if (jump3 > 15.0) MevrGameLog("[puppet] скачок цели %.0f uu за тик (dt=%.3f): режим=%d dz=%.0f земля=%d", jump3, dt, (int)core_->trv().mode(), tl[2] - loc[2], (int)o.grounded); }
         ring_[ringN_++ % 10] = {{loc[0], loc[1], loc[2]}, {vel[0], vel[1], vel[2]}, {tl[0], tl[1], tl[2]}, (float)curHH_, (int)o.grounded, (int)core_->trv().mode()};
-        PSeg("до-WriteVel"); eng.WriteVelocity(pawn, v); PSeg("WriteVel");
+        PSeg("до-WriteVel"); const bool runWriteOk = eng.WriteVelocity(pawn, v); PSeg("WriteVel");
+        if (runWitnessSample) MevrGameLog("[run-witness-write] ms=%llu tick=%llu views_frame=%llu requested_ue=(%.2f,%.2f,%.2f) target_ue=(%.2f,%.2f,%.2f) ok=%d",
+            (unsigned long long)runWitnessMs, (unsigned long long)ticks, (unsigned long long)runWitnessFrame, (double)v[0], (double)v[1], (double)v[2], (double)tl[0], (double)tl[1], (double)tl[2], (int)runWriteOk);
         {   // страховка от падения в пустоту (нет геометрии под ногами): глубже 45 м ниже последней опоры — возвращаем на неё
             auto& bd = core_->trv().body; const double feet = bd.c - bd.hh;
             if (o.grounded) everGrounded_ = true;
@@ -3215,7 +3260,7 @@ private:
         WIN32_FILE_ATTRIBUTE_DATA fa; ULONGLONG stamp = 0;
         if (GetFileAttributesExW(pth, GetFileExInfoStandard, &fa)) stamp = ((ULONGLONG)fa.ftLastWriteTime.dwHighDateTime << 32) | fa.ftLastWriteTime.dwLowDateTime;
         if (stamp == liveStamp_) return; liveStamp_ = stamp;
-        trav::Params p = mevr::DriveCore::MeParams(); double back = bodyBackDefault_ * 100; double mback = meshBackDefault_; mevr::LocoParams lp;
+        trav::Params p = mevr::DriveCore::MeParams(); double back = bodyBackDefault_ * 100; double mback = meshBackDefault_; mevr::LocoParams lp; bool runGuardOn = true;
         std::string liveText;   // D28: сначала читаем содержимое, потом сбрасываем — при ошибке чтения калибровка рук и параметры не сбрасываются
         if (stamp) {
             FILE* f = nullptr; _wfopen_s(&f, pth, L"rb");
@@ -3252,7 +3297,8 @@ private:
                 if (eq != std::string::npos && line.compare(0, 5, "loco.") == 0) {   // параметры локомоции (core/vr_loco.hpp)
                     double parsed = 0; if (!specialNumber(line.c_str() + eq + 1, parsed)) continue;
                     const float lv = static_cast<float>(parsed);
-                    if (line.rfind("loco.turnMax", 0) == 0) lp.turnMax = lv;
+                    if (line.rfind("loco.runGuard", 0) == 0) runGuardOn = lv > 0.5f;   // 01.12 страж бега: 0 — выкл
+                    else if (line.rfind("loco.turnMax", 0) == 0) lp.turnMax = lv;
                     else if (line.rfind("loco.turnScale", 0) == 0) lp.turnScale = lv;
                     else if (line.rfind("loco.turnFloor", 0) == 0) lp.turnFloor = lv;
                     else if (line.rfind("loco.blockPress", 0) == 0) lp.blockPress = lv;
@@ -3329,7 +3375,7 @@ private:
                     text.size(), sHandCalibration_.armLengthScale * 100.0, hc.value[0], hc.value[1], hc.value[2], hc.value[3], hc.value[4], hc.value[5], hc.value[6], sHandCalibration_.armPinCm);
             }
         } else MevrGameLog("[params_live] файл удалён — параметры ME по умолчанию");
-        core_->trv().setParams(p); vrTurnBase_ = liveText; core_->ApplyTurnProfile(liveText); core_->bodyBack = back / 100.0; meshBack_ = (float)mback; core_->loco.p = lp;
+        core_->trv().setParams(p); vrTurnBase_ = liveText; core_->ApplyTurnProfile(liveText); core_->bodyBack = back / 100.0; meshBack_ = (float)mback; core_->loco.p = lp; core_->runGuardOn = runGuardOn;
     }
     static bool FileExists(const wchar_t* rel) {   // постоянный флаг: файл не удаляется
         wchar_t p[MAX_PATH]; if (!GetEnvironmentVariableW(L"LOCALAPPDATA", p, MAX_PATH)) return false;

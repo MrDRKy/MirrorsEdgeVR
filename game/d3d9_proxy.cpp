@@ -16,6 +16,7 @@
 #include "../core/shader_scan.hpp"
 #include "../core/mouse_scale.hpp"
 #include "../core/logger.hpp"
+#include "../core/run_witness_file.hpp"
 #include "../core/quiet_log.hpp"
 #include "frame_out.hpp"
 #include "engine.hpp"
@@ -782,4 +783,27 @@ BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID) {
     }
     return TRUE;
 }
-void MevrGameLog(const char* fmt, ...) { if (g_quiet && !mevr::QuietLogAllowed(fmt)) return; const double p0 = PerfNowMs(); char b[1024]; va_list ap; va_start(ap, fmt); vsnprintf(b, sizeof b, fmt, ap); va_end(ap); LOGI("%s", b); g_perfLogMs += PerfNowMs() - p0; ++g_perfLogN; }
+void MevrGameLog(const char* fmt, ...) {
+    const bool runWitness = fmt && std::strncmp(fmt, "[run-witness", 12) == 0;
+    if (g_quiet && !runWitness && !mevr::QuietLogAllowed(fmt)) return;
+    const double p0 = PerfNowMs(); char b[1024] = {}; va_list ap; va_start(ap, fmt); const int formatted = vsnprintf(b, sizeof b, fmt, ap); va_end(ap);
+    if (runWitness && formatted < 0) std::snprintf(b, sizeof b, "[run-witness] format error");
+    else if (runWitness && formatted >= (int)sizeof b) { const char suffix[] = " [TRUNCATED]"; std::memcpy(b + sizeof b - sizeof suffix, suffix, sizeof suffix); }
+    if (runWitness) {
+        // Отдельный файл не зависит от ротации общего журнала. Только один игровой поток пишет эти строки.
+        static mevr::RunWitnessFile witnessFile; static bool attempted = false, usable = false, failed = false;
+        if (!attempted) {
+            attempted = true; wchar_t base[MAX_PATH] = {}; const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+            SYSTEMTIME st; GetLocalTime(&st); wchar_t path[MAX_PATH] = {};
+            if (n && n < MAX_PATH) {
+                const int len = _snwprintf_s(path, MAX_PATH, _TRUNCATE, L"%ls\\MeVR\\run-witness_%04u%02u%02u_%02u%02u%02u_%03u_%lu.log", base, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, GetCurrentProcessId());
+                usable = len > 0 && witnessFile.Open(path);
+            }
+            if (usable) { char header[256]; std::snprintf(header, sizeof header, "[run-witness-start] build=%s %s pid=%lu ms=%llu quiet=%d", __DATE__, __TIME__, GetCurrentProcessId(), (unsigned long long)GetTickCount64(), (int)g_quiet); usable = witnessFile.Write(header); }
+            if (usable) LOGI("[run-witness] dedicated log opened; quiet=%d (host CSV disabled in quiet mode)", (int)g_quiet);
+            else LOGE("[run-witness] dedicated log unavailable; witness evidence is incomplete");
+        }
+        if (usable && (!witnessFile.Write(b) || ((std::strncmp(fmt, "[run-witness-write]", 19) == 0 || std::strncmp(fmt, "[run-witness-drop]", 18) == 0 || std::strncmp(fmt, "[run-witness] limit", 19) == 0) && !witnessFile.Flush()))) { usable = false; if (!failed) { failed = true; LOGE("[run-witness] write failed; witness evidence is incomplete"); } }
+    } else LOGI("%s", b);
+    g_perfLogMs += PerfNowMs() - p0; ++g_perfLogN;
+}
