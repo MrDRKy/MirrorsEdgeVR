@@ -26,7 +26,6 @@ TEST(train_carry_frame_moves_body_once_per_tick) {
     }
     out = core.step(in, obs);
     const double advanced = z0 - out.feet.z;   // 21 шаг от z0 (первый step сразу после калибровки + 20 carry)
-    { FILE* f = fopen("C:/Projects/VRMods/tmp_train_carry.txt","w"); if (f) { fprintf(f,"advanced=%.3f expected=%.3f velz=%.3f\n", advanced, 21*carry, out.vel.z); fclose(f); } }
     CHECK(advanced > 20 * carry * 0.9);
     CHECK(advanced < 21 * carry * 1.1);        // не вдвое больше (было 2x в игре)
     CHECK(std::fabs(out.vel.z) < 0.5);         // собственная скорость не набирает скорость поезда

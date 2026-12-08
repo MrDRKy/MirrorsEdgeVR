@@ -145,6 +145,24 @@ inline bool NativeMenuRigBlocked(bool enabled, bool menuMap, bool scripted, bool
 inline bool NativeMenuFovScriptedSuppressed(bool fovScripted, uint64_t sinceMenuSeenMs) {
     return fovScripted && sinceMenuSeenMs < 1000;
 }
+// Красные подложки кнопок родных меню (08.12, P3: «в шлеме подложек нет, в sim-дампах есть»). TdUIButtonBar.uc:48-67:
+// при подключённом к слоту 0 геймпаде игра ставит BackgroundImageComponent.SetOpacity(0) всем кнопкам панели (QUIT GAME /
+// FRIENDS, DEFAULTS / SAVE SETTINGS / CANCEL), без геймпада — 1. Хост в шлеме всегда подключает vpad, в sim (me_ctl) хост
+// без --vpad — потому и различие. Игра ставит 0 в PostInitialize панели и в делегате смены контроллера (TdUIScene.uc:165),
+// поэтому подложки возвращаем сразу после смены стека активных сцен и с задержками (анимация открытия 0,25 с, поздние колбэки),
+// а не каждый тик: SetOpacity без нужды не дёргаем.
+struct NativeButtonBarRestore {
+    std::string seen;
+    uint64_t changedAt = 0;
+    unsigned pass = 0;
+    bool Step(const std::string& sceneSignature, uint64_t now) {
+        if (sceneSignature != seen) { seen = sceneSignature; changedAt = now; pass = 0; }
+        static const uint64_t kDelayMs[] = {0, 100, 300, 700};
+        if (pass >= 4 || now < changedAt || now - changedAt < kDelayMs[pass]) return false;
+        ++pass;
+        return true;
+    }
+};
 // Захват экранных накладок родного меню в текстуру мировой плашки (25.11, feedback hmd-093306).
 // uiOwner==1 (карта главного меню): прежний путь Main — vsScene+blend, без требования backbuffer
 // (измерено: класс DIP vs=1 bl=1 z=1 bb=0 — «красные полосы» — Main'у нужен).

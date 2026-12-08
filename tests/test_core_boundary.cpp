@@ -2,6 +2,7 @@
 // without host/game platform APIs. This TU is built by run_tests.ps1 on x64/x86.
 #include "../core/drive_core.hpp"
 #include "../core/sniper_laser.hpp"
+#include "../core/nav_arrow.hpp"
 #include "../core/arm_ik.hpp"
 #include "../core/arm_owner.hpp"
 #include "../core/arm_ik_visual.hpp"

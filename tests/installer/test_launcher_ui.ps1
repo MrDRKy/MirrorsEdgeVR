@@ -42,9 +42,9 @@ New-Item -ItemType Directory -Force (Join-Path $Output 'tools') | Out-Null
 Copy-Item (Join-Path $root 'tools\Update-MirrorEdgeVR.ps1') (Join-Path $Output 'tools\Update-MirrorEdgeVR.ps1')
 Copy-Item (Join-Path $root 'VERSION') (Join-Path $Output 'VERSION')
 $feed = Join-Path $Output 'feed.json'; $state = Join-Path $Output 'state.txt'; $png = Join-Path $Output 'update.png'
-[IO.File]::WriteAllText($feed, '[{"tag_name":"v0.1.1-beta","draft":false}]')
+[IO.File]::WriteAllText($feed, '[{"tag_name":"v9.9.9-beta","draft":false}]')
 $p=Start-Process -FilePath $exe -ArgumentList @('--no-network','--feed',"`"$feed`"",'--state-result',"`"$state`"",'--screenshot',"`"$png`"") -Wait -PassThru
-if ($p.ExitCode -ne 0 -or (Get-Content $state -Raw) -ne 'Update to v0.1.1-beta') { throw 'Update available state was not rendered' }
+if ($p.ExitCode -ne 0 -or (Get-Content $state -Raw) -ne 'Update to v9.9.9-beta') { throw 'Update available state was not rendered' }
 $slow=Join-Path $Output 'tools\Update-MirrorEdgeVR.ps1'
 [IO.File]::WriteAllText($slow,'param([switch]$Check,[string]$FeedOverride); Start-Sleep -Seconds 10',[Text.UTF8Encoding]::new($true))
 $watch=[Diagnostics.Stopwatch]::StartNew()

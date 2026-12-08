@@ -62,3 +62,13 @@ TEST(cine_ropeburn_state_is_free_look_not_cutscene) { CineDetect d; Run(d, R(tru
 TEST(cine_ropeburn_state_drops_active_view_immediately) { CineDetect d; Run(d, R(false), 10); CHECK(d.active()); d.update(R(true), 0.1f); CHECK(!d.active()); }
 TEST(cine_back_to_cutscene_after_ropeburn_ends) { CineDetect d; Run(d, R(false), 10); Run(d, R(true), 20); CHECK(!d.active()); Run(d, R(false), 5); CHECK(d.active()); }
 TEST(cine_bag_scene_same_signature_without_ropeburn_state_is_still_cutscene) { CineDetect d; Run(d, R(false), 10); CHECK(d.active()); }
+// Edge_p, stereo run 06.12: сцена известна с 57.640, но phys=4 давал задержку 1.5 с.
+TEST(cine_known_bag_enters_on_two_ticks_without_waiting_soft_timeout) {
+    CineDetect d; auto s = P(2, 70); s.knownBagScene = true;
+    d.update(s, .016f); CHECK(!d.active()); d.update(s, .016f); CHECK(d.active());
+}
+TEST(cine_known_bag_signal_does_not_override_death_own_move_or_free_look) {
+    for (int k = 0; k < 3; ++k) { CineDetect d; auto s = P(2,70); s.knownBagScene=true;
+        s.dead = k == 0; s.ownMove = k == 1; s.freeLookState = k == 2;
+        Run(d, s, 5, .016f); CHECK(!d.active()); }
+}

@@ -105,7 +105,7 @@ public:
             if (mb && !menuHoldFired_ && v.host_time_ms - menuHoldMs_ >= kMenuHoldMs) { menuHoldFired_ = true; if (!nativeModal) Toggle(v); }
             prevMenuBtn_ = mb; v.buttons &= ~2048u;
         }
-        { const bool x = (v.buttons & 4u) != 0; if (x && !prevX_ && !menu.open) std::ofstream(dir_ + L"pause.toggle", std::ios::binary | std::ios::trunc) << "1"; prevX_ = x; }   // X: пауза/задачи миссии (игра сама решает: открыть или закрыть); X остаётся и игре (Interact)
+        { const bool x = (v.buttons & 4u) != 0; if (x && !prevX_ && !menu.open) std::ofstream(dir_ + L"pause.toggle", std::ios::binary | std::ios::trunc) << "1"; prevX_ = x; }   // X: пауза/задачи миссии (игра сама решает: открыть или закрыть); Use с X снят 07.12 (core/input_map.hpp)
         if(nativeModal)v.buttons&=~4u; // Native UI owns X while its panel is active.
         if (ownsX_) v.buttons &= ~4u;   // нативный VR-экран (nativevr.owns): X (Reset) не доходит до игры/vpad
         v.buttons &= ~8u;

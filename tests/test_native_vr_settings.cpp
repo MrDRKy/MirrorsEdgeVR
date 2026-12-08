@@ -41,7 +41,7 @@ TEST(native_vr_screen_rows_map_live_inventory_and_model_keys) {
     CHECK(FindNativeVrRowSpec("SensitivitySlider") == 2);
     CHECK(FindNativeVrRowSpec("ControllerConfOption") == 3);
     CHECK(FindNativeVrRowSpec("DescriptionLabel") == -1);
-    CHECK(kNativeVrRows[0].kind == NativeVrRowKind::Choice);   // Turning: Snap/Smooth
+    CHECK(kNativeVrRows[0].kind == NativeVrRowKind::Choice);   // Smooth Turning: OFF/ON
     CHECK(kNativeVrRows[1].kind == NativeVrRowKind::Choice);   // Roll Camera Spin: OFF/ON
     CHECK(kNativeVrRows[3].kind == NativeVrRowKind::Choice);   // ControllerConf стал углом снапа (список подменяется)
     CHECK(kNativeVrRows[2].kind == NativeVrRowKind::Slider);
@@ -71,10 +71,11 @@ TEST(native_vr_screen_rows_map_live_inventory_and_model_keys) {
 
 TEST(native_vr_screen_choice_rows_turning_roll_snap_angle) {
     const auto& turning = kNativeVrRows[0]; const auto& roll = kNativeVrRows[1]; const auto& angle = kNativeVrRows[3];
-    // Turning: пункт 0 = Snap (turn.smooth 0), пункт 1 = Smooth (1) — как индексы штатного Off/On, если подмена списка не сработала
+    // 07.12: Smooth Turning — OFF/ON на готовом списке VSync (Antialiasing занят строкой Category)
     CHECK(NativeVrFromChoiceIndex(turning, 0) == 0 && NativeVrFromChoiceIndex(turning, 1) == 1);
-    CHECK(std::wstring(turning.choiceText[0]) == L"Snap" && std::wstring(turning.choiceText[1]) == L"Smooth");
-    CHECK(std::string(turning.listTag) == "Antialiasing" && turning.fillList);   // Video-экран заполняет его заново при открытии
+    CHECK(std::wstring(turning.choiceText[0]) == L"Snap" && std::wstring(turning.choiceText[1]) == L"Smooth");   // 07.12: «тип поворота стрелочками»
+    CHECK(std::string(turning.listTag) == "VSync" && !turning.fillList);
+    CHECK(std::string(kNativeVrCategorySpec.listTag) == "Antialiasing" && kNativeVrCategorySpec.fillList);   // Video-экран заполняет его заново
     CHECK(std::string(roll.listTag) == "VSync" && !roll.fillList);               // готовый статический OFF/ON
     CHECK(std::string(angle.listTag) == "ScreenResolution" && angle.fillList);   // тоже заполняется Video-экраном заново
     // Угол снапа: ровно запрошенные пользователем 30/45/60/90/180
@@ -115,11 +116,14 @@ TEST(native_vr_screen_live_values_from_params_text) {
 }
 
 TEST(native_vr_screen_signal_roundtrip_and_rejects_garbage) {
-    const double v[kNativeVrValueCount] = {1, 0, 240, 45};
+    const double v[kNativeVrValueCount] = {1, 0, 240, 45, 1, 1, 1};
     const std::string sig = NativeVrSignal(v);
-    CHECK(sig == "turn.smooth = 1\nrollSpin = 0\nturn.smoothSpeedDeg = 240\nturn.snapAngleDeg = 45\n");
+    CHECK(sig == "turn.smooth = 1\nrollSpin = 0\nturn.smoothSpeedDeg = 240\nturn.snapAngleDeg = 45\nroll.mode = 1\ninput.swapSticks = 1\nbody.mode = 1\n");
     std::vector<NativeVrSignalItem> items;
-    CHECK(ParseNativeVrSignal(sig, items) && items.size() == 4 && items[2].value == 240 && items[3].value == 45);
+    CHECK(ParseNativeVrSignal(sig, items) && items.size() == 7 && items[2].value == 240 && items[3].value == 45);
+    CHECK(items[4].key == "roll.mode" && items[4].value == 1 && items[5].key == "input.swapSticks" && items[6].key == "body.mode");
+    CHECK(ParseNativeVrSignal("roll.mode = 2\n", items) && !ParseNativeVrSignal("roll.mode = 3\n", items) && !ParseNativeVrSignal("roll.mode = 1.5\n", items));
+    CHECK(!ParseNativeVrSignal("body.mode = 2\n", items) && ParseNativeVrSignal("input.swapSticks = 1\n", items));
     CHECK(ParseNativeVrSignal("turn.smooth = 1\r\n", items) && items.size() == 1);
     CHECK(!ParseNativeVrSignal("", items));
     CHECK(!ParseNativeVrSignal("turn.smooth = 2\n", items));               // переключатель — только 0/1
@@ -279,4 +283,74 @@ TEST(native_vr_settings_owns_scene_spans_setup_blocked_to_close) {
     CHECK(q.OwnsScene());
     CHECK(q.Step({false, false, false, -1}) == NativeVrSettingsProto::Act::None);
     CHECK(!q.OwnsScene());
+}
+
+// 07.12 страницы-категории: каждый пункт ровно на одной странице, страница помещается в 4 физические строки
+// (один пункт на список VSync, один на ScreenResolution, один слайдер), порядок фокуса = видимому.
+TEST(native_vr_pages_fit_rows_and_cover_every_item) {
+    int seen[kNativeVrValueCount] = {};
+    for (int pg = 0; pg < kNativeVrPageCount; ++pg) {
+        int perSlot[kNativeVrRowCount] = {};
+        for (int k = 0; k < 3; ++k) {
+            const int it = kNativeVrPages[pg].items[k];
+            if (it < 0) continue;
+            CHECK(it < kNativeVrValueCount); if (it >= kNativeVrValueCount) continue;
+            ++seen[it];
+            const int sl = NativeVrItemSlot(it);
+            CHECK(sl >= 0 && sl != kNativeVrSlotCategory); if (sl < 0) continue;
+            ++perSlot[sl];
+            CHECK(NativeVrPageItem(pg, sl) == it);
+        }
+        for (int sl = 0; sl < kNativeVrRowCount; ++sl) CHECK(perSlot[sl] <= 1);
+        CHECK(NativeVrPageItem(pg, kNativeVrSlotCategory) == -1);
+        for (const wchar_t* c = kNativeVrPages[pg].name; *c; ++c) CHECK(*c < 0x80);
+        CHECK(std::wstring(kNativeVrPages[pg].name) == kNativeVrCategorySpec.choiceText[pg]);   // список Category = страницы
+    }
+    for (int i = 0; i < kNativeVrValueCount; ++i) CHECK(seen[i] == 1);
+    CHECK(kNativeVrCategorySpec.choiceCount == kNativeVrPageCount);
+    CHECK(std::string(kNativeVrStockRows[kNativeVrSlotCategory]) == "InvertAxisOption");
+    CHECK(std::string(kNativeVrStockRows[kNativeVrSlotSlider]) == "SensitivitySlider");
+}
+TEST(native_vr_pages_visible_order_and_navigation) {
+    int o[kNativeVrRowCount];
+    CHECK(NativeVrVisibleOrder(0, o) == 4);   // Comfort: Category, Smooth Turning, Snap Turn Angle, Speed
+    CHECK(o[0] == kNativeVrSlotCategory && o[1] == kNativeVrSlotToggle && o[2] == kNativeVrSlotChoice && o[3] == kNativeVrSlotSlider);
+    CHECK(NativeVrVisibleOrder(1, o) == 3);   // Movement: Category, Landing Roll, Roll Camera Spin (слайдер скрыт)
+    CHECK(o[1] == kNativeVrSlotChoice && o[2] == kNativeVrSlotToggle);
+    CHECK(NativeVrPageItem(1, kNativeVrSlotChoice) == 4 && NativeVrPageItem(2, kNativeVrSlotChoice) == 6 && NativeVrPageItem(2, kNativeVrSlotToggle) == 5);
+    // вниз/вверх по кругу, скрытая строка — без соседей
+    CHECK(NativeVrNavNeighbor(1, kNativeVrSlotCategory, true) == kNativeVrSlotChoice);
+    CHECK(NativeVrNavNeighbor(1, kNativeVrSlotToggle, true) == kNativeVrSlotCategory);
+    CHECK(NativeVrNavNeighbor(1, kNativeVrSlotCategory, false) == kNativeVrSlotToggle);
+    CHECK(NativeVrNavNeighbor(1, kNativeVrSlotSlider, true) == -1);
+    CHECK(NativeVrNavNeighbor(0, kNativeVrSlotChoice, true) == kNativeVrSlotSlider);
+    CHECK(NativeVrClampPage(-1) == 0 && NativeVrClampPage(9) == kNativeVrPageCount - 1);
+    // новые пункты всегда включены; лог содержит все ключи
+    CHECK(NativeVrRowEnabled(4, 0) && NativeVrRowEnabled(5, 1) && NativeVrRowEnabled(6, 0));
+    const double v[kNativeVrValueCount] = {0, 1, 120, 30, 2, 0, 1};
+    const std::string t = NativeVrValuesText(v);
+    CHECK(t.find("roll.mode=2") != std::string::npos && t.find("body.mode=1") != std::string::npos && t.find("turn.smooth=0") == 0);
+}
+TEST(native_vr_video_layout_covers_items_with_safe_unique_lists) {   // 07.12: VR Settings на сцене Video
+    bool seen[mevr::kNativeVrValueCount] = {}; int sliders = 0;
+    for (int k = 0; k < mevr::kNativeVrValueCount; ++k) { const int it = mevr::kNativeVrVideoOrder[k]; CHECK(it >= 0 && it < mevr::kNativeVrValueCount); CHECK(!seen[it]); seen[it] = true; }
+    for (int i = 0; i < mevr::kNativeVrValueCount; ++i) {
+        const auto& s = mevr::kNativeVrRows[i];
+        if (s.kind == mevr::NativeVrRowKind::Slider) { ++sliders; CHECK(mevr::NativeVrVideoList(i) == nullptr); continue; }
+        const char* t = mevr::NativeVrVideoList(i);
+        CHECK(t != nullptr); if (!t) continue;
+        CHECK(!mevr::NativeVrVideoListForbidden(t));
+        for (int j = 0; j < i; ++j) { const char* u = mevr::NativeVrVideoList(j); CHECK(!u || std::string_view(u) != t); }
+        for (int c = 0; c < s.choiceCount; ++c) CHECK(std::wstring_view(s.choiceText[c]).find(L'x') == std::wstring_view::npos);   // разбор «WxH» в Apply
+    }
+    CHECK(sliders <= 2);   // у сцены Video два слайдера
+    CHECK(mevr::NativeVrVideoListForbidden("ScreenResolution") && mevr::NativeVrVideoListForbidden("Fullscreen"));
+}
+TEST(native_vr_user_defaults_are_valid_and_match_user_choice) {   // 08.12: Defaults — Snap 60°, кувырок Auto, всё тело, правша
+    double v[kNativeVrValueCount]; for (int i = 0; i < kNativeVrValueCount; ++i) v[i] = kNativeVrUserDefaults[i];
+    std::vector<NativeVrSignalItem> items;
+    CHECK(ParseNativeVrSignal(NativeVrSignal(v), items) && (int)items.size() == kNativeVrValueCount);
+    auto val = [&](const char* k) { for (const auto& it : items) if (it.key == k) return it.value; return -1.0; };
+    CHECK(val("turn.smooth") == 0 && val("turn.snapAngleDeg") == 60 && val("roll.mode") == 1);
+    CHECK(val("input.swapSticks") == 0 && val("body.mode") == 0);
 }

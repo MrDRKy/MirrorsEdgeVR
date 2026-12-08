@@ -27,16 +27,22 @@
 #include "../core/armswing.hpp"
 #include "../core/gesture_bridge.hpp"
 #include "../core/gesture_sample_clock.hpp"
+#include "../core/xr_pose_time.hpp"
 #include "../core/body_turn.hpp"
 #include "../core/crouch_detect.hpp"
+#include "../core/cine_skip.hpp"
 #include "../core/head_relative.hpp"
 #include "../core/logger.hpp"
 #include "../core/shm_protocol.hpp"
+#include "../core/frame_resource_lifecycle.hpp"
+#include "../core/xr_resolution.hpp"
 #include "../core/haptic_delivery.hpp"
 #include "../core/pose_tracking.hpp"
 #include "hands_overlay.hpp"
 #include "../src/shared/skate/board_pose.hpp"
 #include "menu_host.hpp"
+#include "../core/nav_arrow.hpp"
+#include "../core/input_map.hpp"
 #include "flat_pointer.hpp"
 #include "session_recorder.hpp"
 #include "replay_input.hpp"
@@ -110,6 +116,8 @@ XrPosef ToXr(const Pose& p) { XrPosef x; x.position = {p.p.x, p.p.y, p.p.z}; x.o
 struct App {
     XrInstance inst = XR_NULL_HANDLE; XrSystemId sys = 0; XrSession ses = XR_NULL_HANDLE; XrSpace space = XR_NULL_HANDLE, viewSpace = XR_NULL_HANDLE;
     bool stage = false;
+    bool extQpcTime = false;   // 08.12 (3): XR_KHR_win32_convert_performance_counter_time — «сейчас» в XrTime для PickXrPoseTime
+    XrResult (XRAPI_PTR* qpcToTime)(XrInstance, const LARGE_INTEGER*, XrTime*) = nullptr;
     bool extBdController = false;   // XR_BD_controller_interaction объявлен runtime и включён -> профиль pico4_controller
     HapticReceiver hapticReceiver; HapticAck hapticAck{}; uint64_t hapticEpoch=0,lastHapticEpoch=0;
     uint32_t activeHapticMask=0; uint64_t hapticApplyFailures=0,hapticStopFailures=0;
@@ -306,13 +314,16 @@ bool InitXr(App& a, const std::string& runtime_json) {
             if (XR_FAILED(xrEnumerateInstanceExtensionProperties(nullptr, n, &n, props.data()))) props.clear();
         }
         for (const auto& p : props) if (!strcmp(p.extensionName, "XR_BD_controller_interaction")) a.extBdController = true;
+        for (const auto& p : props) if (!strcmp(p.extensionName, "XR_KHR_win32_convert_performance_counter_time")) a.extQpcTime = true;
         LOGI("XR_BD_controller_interaction: %s", a.extBdController ? "есть, включаем" : "нет");
     }
-    const char* ext[] = {"XR_KHR_D3D11_enable", "XR_BD_controller_interaction"};
-    ci.enabledExtensionCount = a.extBdController ? 2 : 1; ci.enabledExtensionNames = ext;
+    std::vector<const char*> ext = {"XR_KHR_D3D11_enable"};
+    if (a.extQpcTime) ext.push_back("XR_KHR_win32_convert_performance_counter_time");
+    if (a.extBdController) ext.push_back("XR_BD_controller_interaction");   // последним: повтор без него — просто count-1
+    ci.enabledExtensionCount = (uint32_t)ext.size(); ci.enabledExtensionNames = ext.data();
     if (a.extBdController) {
         const XrResult r = xrCreateInstance(&ci, &a.inst);
-        if (XR_FAILED(r)) { LOGW("xrCreateInstance с XR_BD_controller_interaction = %d, повтор без него", (int)r); a.extBdController = false; ci.enabledExtensionCount = 1; a.inst = XR_NULL_HANDLE; }
+        if (XR_FAILED(r)) { LOGW("xrCreateInstance с XR_BD_controller_interaction = %d, повтор без него", (int)r); a.extBdController = false; ci.enabledExtensionCount = (uint32_t)ext.size() - 1; a.inst = XR_NULL_HANDLE; }
     }
     if (!a.inst) {
         // 28.11: SteamVR (Steam Link) отвечает -4 XR_ERROR_API_VERSION_UNSUPPORTED на 1.1 — повтор с OpenXR 1.0 (хост 1.1-функций не использует).
@@ -329,6 +340,8 @@ bool InitXr(App& a, const std::string& runtime_json) {
         XR_OK(r);
     }
     LOGI("OpenXR API запрошен: %u.%u", XR_VERSION_MAJOR(ci.applicationInfo.apiVersion), XR_VERSION_MINOR(ci.applicationInfo.apiVersion));
+    if (a.extQpcTime) xrGetInstanceProcAddr(a.inst, "xrConvertWin32PerformanceCounterToTimeKHR", (PFN_xrVoidFunction*)&a.qpcToTime);
+    LOGI("XR_KHR_win32_convert_performance_counter_time: %s", a.qpcToTime ? "есть — позы не дальше 150 мс вперёд" : "нет — позы на время runtime");
     XrInstanceProperties ip{XR_TYPE_INSTANCE_PROPERTIES}; xrGetInstanceProperties(a.inst, &ip);
     LOGI("OpenXR runtime: %s v%u.%u.%u", ip.runtimeName, XR_VERSION_MAJOR(ip.runtimeVersion), XR_VERSION_MINOR(ip.runtimeVersion), XR_VERSION_PATCH(ip.runtimeVersion));
     XrSystemGetInfo si{XR_TYPE_SYSTEM_GET_INFO}; si.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
@@ -359,22 +372,36 @@ bool InitXr(App& a, const std::string& runtime_json) {
     LOGI("reference space: %s", a.stage ? "STAGE (пол)" : "LOCAL");
     uint32_t vn = 2; XrViewConfigurationView vcv[2] = {{XR_TYPE_VIEW_CONFIGURATION_VIEW}, {XR_TYPE_VIEW_CONFIGURATION_VIEW}};
     XR_OK(xrEnumerateViewConfigurationViews(a.inst, a.sys, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 2, &vn, vcv));
-    a.W = vcv[0].recommendedImageRectWidth; a.H = vcv[0].recommendedImageRectHeight;
-    LOGI("рекомендуемый размер на глаз: %ux%u (макс %ux%u)", a.W, a.H, vcv[0].maxImageRectWidth, vcv[0].maxImageRectHeight);
+    if (vn != 2) { LOGE("ожидались два глаза, получено %u", vn); return false; }
+    const mevr::XrExtent rec{std::max(vcv[0].recommendedImageRectWidth,vcv[1].recommendedImageRectWidth),std::max(vcv[0].recommendedImageRectHeight,vcv[1].recommendedImageRectHeight)};
+    const mevr::XrExtent max{std::min(vcv[0].maxImageRectWidth,vcv[1].maxImageRectWidth),std::min(vcv[0].maxImageRectHeight,vcv[1].maxImageRectHeight)};
+    const auto preferred=mevr::XrRenderExtent(rec,max);
+    LOGI("рекомендуемый размер на глаз: %ux%u (общий макс %ux%u), запрошено %ux%u", rec.width,rec.height,max.width,max.height,preferred.width,preferred.height);
     uint32_t fn = 0; xrEnumerateSwapchainFormats(a.ses, 0, &fn, nullptr);
     std::vector<int64_t> fmts(fn); xrEnumerateSwapchainFormats(a.ses, fn, &fn, fmts.data());
     a.fmt = fmts.empty() ? 0 : fmts[0];
     for (auto f : fmts) if (f == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) a.fmt = f;
     LOGI("swapchain format %lld", (long long)a.fmt);
-    for (int e = 0; e < 2; ++e) {
+    mevr::XrExtent actual{};
+    auto create=[&](int e,mevr::XrExtent s) {
         XrSwapchainCreateInfo c{XR_TYPE_SWAPCHAIN_CREATE_INFO};
         c.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
-        c.format = a.fmt; c.sampleCount = 1; c.width = a.W; c.height = a.H; c.faceCount = 1; c.arraySize = 1; c.mipCount = 1;
-        XR_OK(xrCreateSwapchain(a.ses, &c, &a.sc[e]));
-        uint32_t n = 0; xrEnumerateSwapchainImages(a.sc[e], 0, &n, nullptr);
-        a.imgs[e].assign(n, {XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR});
-        xrEnumerateSwapchainImages(a.sc[e], n, &n, (XrSwapchainImageBaseHeader*)a.imgs[e].data());
-    }
+        c.format = a.fmt; c.sampleCount = 1; c.width = s.width; c.height = s.height; c.faceCount = 1; c.arraySize = 1; c.mipCount = 1;
+        const auto result=xrCreateSwapchain(a.ses,&c,&a.sc[e]);
+        if (XR_FAILED(result)) { a.sc[e]=XR_NULL_HANDLE; LOGW("swapchain глаз %d %ux%u: %d",e,s.width,s.height,(int)result); return false; }
+        uint32_t n=0;
+        XrResult enumerate=xrEnumerateSwapchainImages(a.sc[e],0,&n,nullptr);
+        if(XR_SUCCEEDED(enumerate) && n) {
+            a.imgs[e].assign(n,{XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR});
+            enumerate=xrEnumerateSwapchainImages(a.sc[e],n,&n,(XrSwapchainImageBaseHeader*)a.imgs[e].data());
+        }
+        if(XR_FAILED(enumerate) || !n) { LOGW("swapchain глаз %d: не удалось получить изображения (%d)",e,(int)enumerate); a.imgs[e].clear(); xrDestroySwapchain(a.sc[e]); a.sc[e]=XR_NULL_HANDLE; return false; }
+        return true;
+    };
+    auto destroy=[&](int e) { a.imgs[e].clear(); if(a.sc[e]) { xrDestroySwapchain(a.sc[e]); a.sc[e]=XR_NULL_HANDLE; } };
+    if (!mevr::CreateXrEyePair(preferred,rec,create,destroy,actual)) { LOGE("не удалось создать swapchain глаз"); return false; }
+    a.W=actual.width; a.H=actual.height;
+    LOGI("фактический размер swapchain на глаз: %ux%u",a.W,a.H);
     return InitActions(a);
 }
 
@@ -417,7 +444,7 @@ void FillInput(App& a, ViewsPayload& v, XrTime t, bool handTracked[2]) {
         return (XR_SUCCEEDED(r) && s.isActive) ? s.currentState : 0.f; };
     vec2(a.aMove, &v.stick[0], &v.stick[1]); vec2(a.aTurn, &v.stick[2], &v.stick[3]);
     uint32_t b = 0;
-    if (boolean(a.aA)) b |= 1024;   /* физический A = слоумо; бит 1 (A) — только прыжок по жесту (pv.buttons |= 1u ниже) */ if (boolean(a.aB)) b |= 2; if (boolean(a.aX)) b |= 4; if (boolean(a.aY)) b |= 8;
+    if (boolean(a.aA)) b |= 1024;   /* физический A = слоумо; бит 1 (A) — только прыжок по жесту (pv.buttons |= 1u ниже) */ if (boolean(a.aB)) b |= 2u | btn::PhysB; /* PhysB: B для стрелки nav.arrowOnB; бит 2 гасится после меню (navArrowStrip) */ if (boolean(a.aX)) b |= 4; if (boolean(a.aY)) b |= 8;
     if (boolean(a.aMenu)) b |= 2048; if (boolean(a.aLClick)) b |= 16; if (boolean(a.aRClick)) b |= 32;
     {   // MEVR_MARK=1: оба стика удержать 0.3 с — метка [mark] в логе хоста с реальным временем (по умолчанию выкл., ввод не меняет)
         static const bool markOn = GetEnvironmentVariableA("MEVR_MARK", nullptr, 0) != 0; static mevr::LogMark mark; static ULONGLONG markT = GetTickCount64();
@@ -442,6 +469,7 @@ void FillInput(App& a, ViewsPayload& v, XrTime t, bool handTracked[2]) {
         if (XR_SUCCEEDED(xrLocateSpace(a.aimSpace[h], a.space, t, &al)) && (al.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT)) { const Pose ap = ToPose(al.pose); v.aim_dir[h] = Rotate(ap.q, Vec3{0, 0, -1}); v.aim_valid |= 1u << h; }
     }
     v.buttons = b;
+    if (a.mc.HostValue("input.swapSticks", 0) > 0.5) mevr::SwapPadSticks(v.stick, v.buttons);   // 07.12 VR Settings: левша — стики местами (core/input_map.hpp)
 }
 }  // namespace
 
@@ -587,6 +615,26 @@ int main(int argc, char** argv) {
         recordSession=sessionRecorder.Init(std::filesystem::path(root)/L"MeVR",stem);}
       if(GetEnvironmentVariableW(L"MEVR_QUIET",nullptr,0)>0)recordSession=false;   // тихий режим: запись session_*.csv выключена
       else if(!recordSession)LOGW("session recorder unavailable: %s",sessionRecorder.error.c_str()); }
+    // 07.12 стрелка «куда бежать» (core/nav_arrow.hpp, game/nav_arrow.hpp): при nav.arrowOnB=1 (умолчание) физическая правая B не жмёт подкат —
+    // бит 2 гасится после VR-меню (там B закрывает панель) и до жеста приседа (он ставит бит 2 сам); бит PhysB уходит в игру. 0 — B снова подкат.
+    auto navArrowStrip = [&](ViewsPayload& pv) {
+        static bool on = true; static ULONGLONG tChk = 0, stamp = ~0ull;
+        const ULONGLONG now = GetTickCount64();
+        if (now - tChk >= 1000) {
+            tChk = now; wchar_t root[MAX_PATH];
+            if (GetEnvironmentVariableW(L"LOCALAPPDATA", root, MAX_PATH)) {
+                const std::wstring f = std::wstring(root) + L"\\MeVR\\params_live.txt";
+                WIN32_FILE_ATTRIBUTE_DATA fa; ULONGLONG st = 0;
+                if (GetFileAttributesExW(f.c_str(), GetFileExInfoStandard, &fa)) st = ((ULONGLONG)fa.ftLastWriteTime.dwHighDateTime << 32) | fa.ftLastWriteTime.dwLowDateTime;
+                if (st != stamp) {
+                    std::string text; bool okRead = true;
+                    if (st) { std::ifstream in(f, std::ios::binary); okRead = (bool)in; if (okRead) text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()); }
+                    if (okRead) { stamp = st; const bool nv = mevr::NavArrowOnBFromLive(text); if (nv != on) LOGI("nav.arrowOnB=%d: правая B %s", (int)nv, nv ? "показывает стрелку" : "снова подкат"); on = nv; }
+                }
+            }
+        }
+        if (on && (pv.buttons & btn::PhysB)) pv.buttons &= ~2u;
+    };
     auto headRel = [&](ViewsPayload& pv, bool headTracked = true, bool handsTracked = true, PoseSampleTime sample = {}) {
         uint64_t t = NowMs(); const auto timing=poseClock.Step(t,sample);const float dt=float(timing.dt);
         if(timing.reset){gbridge.Reset();crouch.Reset();jumpHold=0;sessionReset=true;}
@@ -649,7 +697,7 @@ int main(int argc, char** argv) {
 #ifdef MEVR_WITH_VIGEM
     static ViGEmSink vsink; static std::unique_ptr<VPadBridge> vbridge; uint64_t tVpad = NowMs();
     if (vpadOn) { if (vsink.Open()) { vbridge.reset(new VPadBridge(vsink)); LOGI("vpad: виртуальный Xbox-геймпад подключён"); } else LOGE("vpad: ViGEm Open не удался (%u)", vsink.LastError()); }
-    auto vpadUpdate = [&](const ViewsPayload& pv0) { if (!vbridge) return; ViewsPayload pv = pv0; if (lastFm.mode == 1 || lastFm.ui_world) { for (int i = 0; i < 4; ++i) pv.stick[i] = 0.f; if (lastFm.mode == 1) { pv.buttons &= ~(1u | 2u); pv.trigger[0] = pv.trigger[1] = 0.f; } }   /* плоский кадр (меню/видео): стики, A/B и курки идут клавишами/мышью через FlatPointer, не падом */ uint64_t t = NowMs(); float dt = (t - tVpad) / 1000.f; tVpad = t; vbridge->rx_extra = rxExtra; if ((lastFm.scripted & 4u) != 0) { ViewsPayload pc = pv; pc.stick[0] = pc.stick[1] = 0.f; if ((lastFm.scripted & 8u) != 0) { pc.stick[2] = pc.stick[3] = 0.f; pc.buttons &= ~(1u | 2u | 16u | 32u | 256u | 512u); pc.trigger[0] = pc.trigger[1] = 0.f; }   /* триггеры в ME = удар/скольжение: ход Melee(17/32) на сжатый триггер отнимал тело у марионетки */ vbridge->Update(pc, ReadStatus::Ok, dt); } else vbridge->Update(pv, ReadStatus::Ok, dt); };
+    auto vpadUpdate = [&](const ViewsPayload& pv0) { if (!vbridge) return; ViewsPayload pv = pv0; if (lastFm.mode == 1 || lastFm.ui_world) { for (int i = 0; i < 4; ++i) pv.stick[i] = 0.f; if (lastFm.mode == 1) { pv.buttons &= ~(1u | 2u); pv.trigger[0] = pv.trigger[1] = 0.f; } }   /* плоский кадр (меню/видео): стики, A/B и курки идут клавишами/мышью через FlatPointer, не падом */ uint64_t t = NowMs(); float dt = (t - tVpad) / 1000.f; tVpad = t; vbridge->rx_extra = rxExtra; {   /* 07.12 пропуск катсцены: удержание любого курка host.cine_skip_s (0 выкл) в скрипт-камере (scripted бит0) даёт один импульс Back = штатный SkipCutscene ME (GBA_InGameMenu); пропускать ли — решает игра */ static mevr::CineSkipHold cineSkip; cineSkip.SetHold((float)a.mc.HostValue("host.cine_skip_s", 0.8)); const bool cine = lastFm.frame_id != 0 && lastFm.mode == 0 && !lastFm.ui_world && (lastFm.scripted & 1u) != 0 && (lastFm.scripted & 32u) == 0 && !a.mc.open(); /* бит5 окно хвата Ropeburn: ввод игры открыт, Back (GBA_InGameMenu) открыл бы меню паузы, а не пропуск (ревью 07.12) */ const unsigned was = cineSkip.fired(); vbridge->extra_buttons = cineSkip.Step(cine, pv0.trigger[0], pv0.trigger[1], dt) ? mevr::xbox::Back : 0; if (cineSkip.fired() != was) LOGI("катсцена: удержание курка %.1f с — импульс Back (SkipCutscene), всего %u", cineSkip.config().hold_s, cineSkip.fired()); } if ((lastFm.scripted & 4u) != 0) { ViewsPayload pc = pv; pc.stick[0] = pc.stick[1] = 0.f; if ((lastFm.scripted & 8u) != 0) { pc.stick[2] = pc.stick[3] = 0.f; pc.buttons &= ~(1u | 2u | 16u | 32u | 256u | 512u); pc.trigger[0] = pc.trigger[1] = 0.f; }   /* триггеры в ME = удар/скольжение: ход Melee(17/32) на сжатый триггер отнимал тело у марионетки */ vbridge->Update(pc, ReadStatus::Ok, dt); } else vbridge->Update(pv, ReadStatus::Ok, dt); };
 #else
     auto vpadUpdate = [&](const ViewsPayload&) {};
     if (vpadOn) LOGE("vpad: хост собран без ViGEm");
@@ -661,7 +709,7 @@ int main(int argc, char** argv) {
     mevr::RawJumpProbe rawProbe; auto rawProbeState=mevr::RawJumpProbe::State::Idle; uint64_t rawFrameAt=0;
     mevr::AutoplayRoute route; mevr::AutoplayWalkToCp106 walkToCp106; bool walkStarted=false; mevr::AutoplayWalkToCp106Out::State walkLogged=mevr::AutoplayWalkToCp106Out::State::WaitBaseline; FILETIME walkStart{}; GetSystemTimeAsFileTime(&walkStart); uint64_t walkWaitLog=0; mevr::RawJumpProbe routeJump; bool routeJumpGo=false,routeStarted=false; mevr::RawJumpProbe::State routeJumpLogged=mevr::RawJumpProbe::State::Idle; FILETIME routeStart{}; GetSystemTimeAsFileTime(&routeStart); uint64_t routeWaitLog=0;
     uint64_t nFrames = 0, nNew = 0, nRepeat = 0, nEmpty = 0, nBad = 0;
-    FrameMeta cur{}; bool haveFrame = false; uint64_t lagSum = 0, lagN = 0;
+    FrameMeta cur{}; bool haveFrame = false; FrameResourceLifecycle frameResources; uint64_t lagSum = 0, lagN = 0;
     while (!exiting) {
         XrEventDataBuffer ev{XR_TYPE_EVENT_DATA_BUFFER};
         while (a.inst && xrPollEvent(a.inst, &ev) == XR_SUCCESS) {
@@ -781,6 +829,8 @@ int main(int argc, char** argv) {
                   if (stickOn) sv.stick[1] = 1.f; }   // сим: stick.on — левый стик вперёд
                 { static uint64_t tC = 0; static bool crOn = false; if (NowMs() - tC > 100) { tC = NowMs(); GetEnvironmentVariableW(L"LOCALAPPDATA", pth, MAX_PATH); wcscat_s(pth, L"\\MeVR\\crouch.on"); crOn = GetFileAttributesW(pth) != INVALID_FILE_ATTRIBUTES; }
                   if (crOn) sv.buttons |= 2u; }   // присед (сим: crouch.on)
+                { static uint64_t tN = 0; static bool navOn = false; if (NowMs() - tN > 100) { tN = NowMs(); GetEnvironmentVariableW(L"LOCALAPPDATA", pth, MAX_PATH); wcscat_s(pth, L"\\MeVR\\navb.on"); navOn = GetFileAttributesW(pth) != INVALID_FILE_ATTRIBUTES; }
+                  if (navOn) sv.buttons |= btn::PhysB; }   // сим: navb.on — удержание физической B (стрелка «куда бежать», 08.12)
                 { static uint64_t tT = 0; static int turnPulse = 0; if (turnPulse == 0 && NowMs() - tT > 100) { tT = NowMs(); GetEnvironmentVariableW(L"LOCALAPPDATA", pth, MAX_PATH); wcscat_s(pth, L"\\MeVR\\turn.now"); if (GetFileAttributesW(pth) != INVALID_FILE_ATTRIBUTES) { DeleteFileW(pth); turnPulse = 6; } }
                   if (turnPulse > 0) { sv.stick[2] = 1.f; --turnPulse; } }
                 { static uint64_t tG = 0, tG0 = 0; static bool grabOn = false, grabHi = false; if (NowMs() - tG > 100) { tG = NowMs(); GetEnvironmentVariableW(L"LOCALAPPDATA", pth, MAX_PATH); wcscat_s(pth, L"\\MeVR\\grab.on"); grabOn = GetFileAttributesW(pth) != INVALID_FILE_ATTRIBUTES; if (!grabOn) tG0 = 0; GetEnvironmentVariableW(L"LOCALAPPDATA", pth, MAX_PATH); wcscat_s(pth, L"\\MeVR\\grab.hi"); grabHi = GetFileAttributesW(pth) != INVALID_FILE_ATTRIBUTES; }
@@ -913,7 +963,15 @@ int main(int argc, char** argv) {
 
         // 1) запрос позы для игры
         ViewsPayload v{};
-        XrViewLocateInfo li{XR_TYPE_VIEW_LOCATE_INFO}; li.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO; li.displayTime = fs.predictedDisplayTime; li.space = a.space;
+        // 08.12 (3): позы — на ограниченное время (core/xr_pose_time.hpp), сдача кадра (xrEndFrame) — на fs.predictedDisplayTime.
+        XrTime poseTime = fs.predictedDisplayTime;
+        {   XrTime nowXr = 0; LARGE_INTEGER qpc; QueryPerformanceCounter(&qpc);
+            if (a.qpcToTime && XR_FAILED(a.qpcToTime(a.inst, &qpc, &nowXr))) nowXr = 0;
+            const auto pick = mevr::PickXrPoseTime(fs.predictedDisplayTime, nowXr); poseTime = pick.time;
+            static bool wasClamped = false; static uint64_t tLead = 0; const uint64_t tn = NowMs();
+            if (pick.clamped != wasClamped) { wasClamped = pick.clamped; LOGW("[xr-time] runtime предсказывает показ на %lld мс вперёд — позы %s", (long long)(pick.leadNs / 1000000), pick.clamped ? "берём на сейчас+50 мс" : "снова на время runtime"); }
+            if (tn - tLead > 10000) { tLead = tn; LOGI("[xr-time] опережение предсказания %lld мс, период %lld мс%s", (long long)(pick.leadNs / 1000000), (long long)(fs.predictedDisplayPeriod / 1000000), pick.clamped ? " (ограничено)" : ""); } }
+        XrViewLocateInfo li{XR_TYPE_VIEW_LOCATE_INFO}; li.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO; li.displayTime = poseTime; li.space = a.space;
         XrViewState vs{XR_TYPE_VIEW_STATE}; XrView xv[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}}; uint32_t vc = 0;
         bool located = XR_SUCCEEDED(xrLocateViews(a.ses, &li, &vs, 2, &vc, xv)) && (vs.viewStateFlags & XR_VIEW_STATE_POSITION_VALID_BIT) && vc == 2;
         if (located) {
@@ -921,14 +979,14 @@ int main(int argc, char** argv) {
             v.rec_width = a.W; v.rec_height = a.H;
             for (int e = 0; e < 2; ++e) { v.eye[e].pose = ToPose(xv[e].pose); v.eye[e].fov = {xv[e].fov.angleLeft, xv[e].fov.angleRight, xv[e].fov.angleUp, xv[e].fov.angleDown}; }
             XrSpaceLocation hl{XR_TYPE_SPACE_LOCATION};
-            const bool headLocated = XR_SUCCEEDED(xrLocateSpace(a.viewSpace, a.space, fs.predictedDisplayTime, &hl));
+            const bool headLocated = XR_SUCCEEDED(xrLocateSpace(a.viewSpace, a.space, poseTime, &hl));
             if (headLocated) v.head = ToPose(hl.pose);
             const XrSpaceLocationFlags headFlags = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_TRACKED_BIT | XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT;
             const XrViewStateFlags viewFlags = XR_VIEW_STATE_POSITION_VALID_BIT | XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_TRACKED_BIT | XR_VIEW_STATE_ORIENTATION_TRACKED_BIT;
             const bool headTracked = headLocated && (hl.locationFlags & headFlags) == headFlags && (vs.viewStateFlags & viewFlags) == viewFlags;
-            bool handTracked[2] = {false,false}; FillInput(a, v, fs.predictedDisplayTime, handTracked);
+            bool handTracked[2] = {false,false}; FillInput(a, v, poseTime, handTracked);
             SetViewsTracking(v, headTracked, handTracked[0], handTracked[1]);
-            a.mc.Update(v,lastFm.ui_world!=0 && lastFm.mode==0); headRel(v,headTracked,handTracked[0] && handTracked[1],{fs.predictedDisplayTime,true}); a.mc.Mask(v); v.haptic_epoch=a.hapticEpoch; v.haptic_ack=a.hapticAck; Write(a.views, v, v.host_time_ms); vpadUpdate(v);
+            a.mc.Update(v,lastFm.ui_world!=0 && lastFm.mode==0); navArrowStrip(v); headRel(v,headTracked,handTracked[0] && handTracked[1],{poseTime,true}); a.mc.Mask(v); v.haptic_epoch=a.hapticEpoch; v.haptic_ack=a.hapticAck; Write(a.views, v, v.host_time_ms); vpadUpdate(v);
             if (a.mc.hostChanged) { a.mc.hostChanged = false; a.ApplyHandCfg(); }
             if (a.mc.open() && a.menuReady) { a.mc.Redraw(); if (a.mc.NeedUpload()) { a.menuOv.Upload(a.ctx.Get(), a.mc.px); a.mc.MarkUploaded(); } }
         }
@@ -937,7 +995,11 @@ int main(int argc, char** argv) {
 
         // 2) последний готовый кадр игры
         FrameMeta m{};
-        if (Read(a.frame, &m, GetTickCount64(), 2000) == ReadStatus::Ok && m.frame_id && m.frame_id != last_frame_id) {
+        const bool frameReadable=Read(a.frame, &m, GetTickCount64(), 2000) == ReadStatus::Ok;
+        const auto resourceAction=frameResources.Accept(frameReadable,m.frame_id,&m.shared_handle[0][0]);
+        if(resourceAction==FrameResourceAction::Invalidate) { a.shared.clear(); haveFrame=false; cur={}; last_frame_id=0; }
+        else if(resourceAction==FrameResourceAction::Replace) a.shared.clear();
+        if (frameReadable && m.frame_id && m.frame_id != last_frame_id) {
             last_frame_id = m.frame_id; lastFm = m;  cur = m; haveFrame = true; ++nNew;
             if (req_id >= m.request_frame_id) { lagSum += req_id - m.request_frame_id; ++lagN; }
         } else if (haveFrame) ++nRepeat;

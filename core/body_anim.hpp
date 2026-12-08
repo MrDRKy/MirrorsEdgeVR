@@ -75,7 +75,7 @@ public:
         if (in.jumped && !in.climbing) {
             const BodyClip c = in.speed < 0.5 ? BodyClip::JumpStill : in.speed < 4.0 ? BodyClip::JumpSlow : BodyClip::JumpFast;
             if (!in.zip && !in.swing) { o.play(c, 0.15f, 0.15f); air_ = 1; airClipLen_ = ClipDef(c).len; airClipT_ = 0; jumpT_ = t_; takeoffY_ = in.feetY; }
-        } else if (!in.grounded && air_ == 0 && !busyAir && airT_ > 0.12 && !(t_ - slideEndT_ < 0.3)) {
+        } else if (!in.grounded && air_ == 0 && !busyAir && !coil_ && airT_ > 0.12 && !(t_ - slideEndT_ < 0.3)) {
             o.play(BodyClip::JumpAir, 0.25f, 0.2f); air_ = 2; takeoffY_ = in.feetY; airLoopT_ = 0;
         }
         if (air_ == 2 && !in.grounded) { airLoopT_ += dt; if (airLoopT_ > 1.0) { airLoopT_ = 0; o.play(BodyClip::JumpAir, 0.2f, 0.2f); } }   // игра может сама сбросить слот (её ходы зовут StopCustomAnim) — подтверждаем цикл раз в секунду
@@ -100,14 +100,20 @@ public:
                     o.play(BodyClip::SlopeSlideLoop, 0.15f, 0.2f); slopeLoop_ = true;
                 }
             }
-        } else if (in.rolled) { rollT_ = t_; o.stopSlot(3, 0.1f); air_ = 0; if (!in.rollMesh) o.play(BodyClip::Roll, 0.2f, 0.2f, in.rollDur > 0.2 ? (float)(1.27 / in.rollDur) : 1.f); }
+        } else if (in.rolled) { rollT_ = t_; o.stopSlot(3, 0.1f); air_ = 0;
+            // 07.12 днём (лог 18:56: 6 кувырков, клип кувырка не играл, тело стояло базовой стойкой, пока крутился меш): при вращении меша
+            // тело держит группировку (JumpCoil, последний кадр) до конца кувырка; без вращения меша — родной клип кувырка
+            if (!in.rollMesh) o.play(BodyClip::Roll, 0.2f, 0.2f, in.rollDur > 0.2 ? (float)(1.27 / in.rollDur) : 1.f);
+            else { o.play(BodyClip::Coil, 0.1f, -1.f); rollTuck_ = true; } }
         else if (slope_) {
             if (in.jumped || !in.grounded) o.stopSlot(2, 0.12f);
             else if (in.sliding) o.play(BodyClip::Slide, 0.15f, 0.2f);
             else { slideEndT_ = t_; o.play(BodyClip::SlideEnd, 0.1f, 0.2f); }
         }
         else if (in.slideBegan) { o.play(BodyClip::Slide, 0.4f, 0.4f); o.stopSlot(3, 0.1f); air_ = 0; }
+        else if (in.slideEnded && rollTuck_) { rollTuck_ = false; o.stopSlot(2, 0.25f); }   // конец кувырка: выход из группировки, без «вставания» из подката
         else if (in.slideEnded) { slideEndT_ = t_; o.play(BodyClip::SlideEnd, 0.1f, 0.2f); }
+        if (rollTuck_ && (t_ - rollT_) > in.rollDur + 0.4) { rollTuck_ = false; o.stopSlot(2, 0.25f); }   // страховка: конец кувырка не пришёл
         if (in.strikeAir) o.play(in.speed < 2.0 ? BodyClip::MeleeAirStill : BodyClip::MeleeAir, 0.1f, 0.2f);
         if (in.strikeSlide && !in.slopeSliding) o.play(BodyClip::MeleeSlide, 0.1f, 0.1f);
         if (in.strikeLow) o.play(BodyClip::MeleeLow, 0.1f, 0.2f);
@@ -115,10 +121,13 @@ public:
         // поджатие — только осознанное в воздухе (>0.3 с после отрыва) или над колючкой; присед жеста прыжка в момент отрыва — обычный прыжок
         // уровень, не фронт: прыжок авто-поджимает ноги в момент отрыва (tuckBegan до порога), а осознанный присед/колючка приходят позже при уже поджатых ногах
         const bool wantCoil = !in.grounded && !busyAir && in.tucked && (in.coilZone || (in.airCrouch && airT_ > 0.12));
-        if (wantCoil && !coil_) { o.play(BodyClip::Coil, 0.15f, 0.15f); coil_ = true; coilHold_ = 0.3; }
+        // 07.12 «поджатие должно выигрывать»: слот полёта гасим и не переподтверждаем, JumpCoil держит последний кадр (blendOut<0, UE3 AnimNodeSlot)
+        if (wantCoil && !coil_) { if (air_ != 0) o.stopSlot(3, 0.12f); air_ = 0; o.play(BodyClip::Coil, 0.15f, -1.f); coil_ = true; coilHold_ = 0.3; }
         if (coil_ && wantCoil) coilHold_ = 0.3;
         if (coil_ && !wantCoil) { coilHold_ -= dt; if ((coilHold_ <= 0 || in.tuckEnded) && !in.grounded) { coil_ = false; o.play(BodyClip::CoilEnd, 0.25f, 0.35f); } }
-        if (in.grounded) coil_ = false;
+        if ((in.grounded || busyAir) && coil_) {   // посадка или хват/трос/воллран: снять удержанный кадр поджатия, если слот 2 этим кадром никто не занял;
+            bool slot2 = false; for (int i = 0; i < o.n; ++i) if (!o.cmd[i].stop && o.cmd[i].slot == 2) slot2 = true;   // клип слота 2 ниже по Step идёт после стопа и перекрывает его
+            if (!slot2) o.stopSlot(2, 0.15f); coil_ = false; }
         // --- воллран: старт-клип, затем цикл; выход — стоп слота 2, прыжок со стены — клип слота 3
         if (in.wallRun) {
             if (!wr_) { wr_ = true; wrRight_ = in.wallRunRight; wrT_ = 0; o.stopSlot(3, 0.1f); air_ = 0; o.play(wrRight_ ? BodyClip::WallRunStartR : BodyClip::WallRunStartL, 0.15f, 0.15f); wrLoop_ = false; }
@@ -167,6 +176,7 @@ private:
     bool slope_ = false, slopeLoop_ = false;
     double slopeT_ = 0;
     int air_ = 0;   // 0 нет, 1 клип прыжка, 2 цикл полёта
+    bool rollTuck_ = false;
     double t_ = 0, airT_ = 0, airLongT_ = 0, airClipT_ = 0, airClipLen_ = 1.5, jumpT_ = -1e9, rollT_ = -1e9, slideEndT_ = -1e9, wrT_ = 0, wrEndT_ = -1e9, zipT_ = 0, takeoffY_ = 0, vaultRise_ = 0, airLoopT_ = 0;
 };
 }

@@ -18,6 +18,7 @@
 #include "../core/logger.hpp"
 #include "../core/run_witness_file.hpp"
 #include "../core/quiet_log.hpp"
+#include "synthetic_modes.hpp"
 #include "frame_out.hpp"
 #include "engine.hpp"
 #include "body_service.hpp"
@@ -84,7 +85,7 @@ static double g_perfLogMs = 0; static long g_perfLogN = 0;
 static double PerfNowMs() { LARGE_INTEGER q, f; QueryPerformanceCounter(&q); QueryPerformanceFrequency(&f); return 1000.0 * double(q.QuadPart) / double(f.QuadPart); }
 static void GtHandler(uint32_t self) {
     const double t0 = PerfNowMs();
-    mevr_game::UiTick::Install(g_eng,&UiHandler);g_traceProbe.Tick(g_eng, self); if (g_shadowOn) g_shadow.Tick(g_eng, self); if (g_drive.enabled) g_drive.Tick(g_eng, self);
+    mevr_game::UiTick::Install(g_eng,&UiHandler);mevr_game::HudBlurTick::Install(g_eng);g_traceProbe.Tick(g_eng, self); if (g_shadowOn) g_shadow.Tick(g_eng, self); if (g_drive.enabled) g_drive.Tick(g_eng, self);
     static double acc = 0, mx = 0, win = 0; static long n = 0; const double t1 = PerfNowMs(), d = t1 - t0; acc += d; if (d > mx) mx = d; ++n;
     if (win == 0) win = t1;
     if (t1 - win >= 5000) { { auto& rfp = g_eng.refl(); LOGI("[perf] карта классов: пересборок=%ld пропущено=%ld последнее_имя=%s", rfp.classRebuilds, rfp.classMissSkipped, rfp.lastMissName.c_str()); }
@@ -197,6 +198,18 @@ HRESULT WINAPI H_Reset(IDirect3DDevice9* d, D3DPRESENT_PARAMETERS* pp) {
     if (pp) ForceWindowed(pp);
     HRESULT hr = static_cast<IDirect3DDevice9Ex*>(d)->ResetEx(pp, nullptr);
     LOGI("Reset -> ResetEx hr=%08lx (%ux%u)", hr, pp ? pp->BackBufferWidth : 0, pp ? pp->BackBufferHeight : 0);
+    if (SUCCEEDED(hr)) {
+        IDirect3DSurface9* bb = nullptr; IDirect3DSurface9* rt = nullptr;
+        D3DSURFACE_DESC bd{}, rd{};
+        const bool gotBb = SUCCEEDED(d->GetBackBuffer(0,0,D3DBACKBUFFER_TYPE_MONO,&bb)) && bb && SUCCEEDED(bb->GetDesc(&bd));
+        const bool gotRt = SUCCEEDED(d->GetRenderTarget(0,&rt)) && rt && SUCCEEDED(rt->GetDesc(&rd));
+        const bool applied = mevr_game::ResetSceneDimensions(hr,gotBb,bd.Width,bd.Height,g_st.sceneW,g_st.sceneH);
+        if (gotRt) { g_st.rtW=rd.Width; g_st.rtH=rd.Height; g_st.rtIsBB=(rt==bb); }
+        g_st.eyeValid=false; g_st.frameDup=0; g_st.frameSpecDraws=0;
+        LOGI("[render-reset] actual backbuffer=%ux%u valid=%d; target=%ux%u valid=%d scene=%ux%u applied=%d",
+             bd.Width,bd.Height,(int)gotBb,rd.Width,rd.Height,(int)gotRt,g_st.sceneW,g_st.sceneH,(int)applied);
+        if (rt) rt->Release(); if (bb) bb->Release();
+    }
     return hr;
 }
 
@@ -539,6 +552,7 @@ HRESULT WINAPI H_Present(IDirect3DDevice9* d, const RECT* a, const RECT* b, HWND
         { static DWORD tgl = 0; if (mevr_game::GameTick::installed && GetTickCount() - tgl > 2000) { tgl = GetTickCount(); LOGI("game-thread hook: calls=%ld tid=%lu presentTid=%lu", mevr_game::GameTick::calls.load(), (unsigned long)mevr_game::GameTick::tid.load(), (unsigned long)GetCurrentThreadId()); } }
         {static DWORD lastUi=0;const DWORD now=GetTickCount();if(g_drive.enabled&&now-lastUi>1000){lastUi=now;
             LOGI("[native-ui] tick calls=%ld wrongThread=%ld faults=%ld gt=%lu",mevr_game::UiTick::calls.load(),mevr_game::UiTick::wrongThread.load(),mevr_game::UiTick::faults.load(),mevr_game::GameTick::tid.load());}}
+        { static DWORD lastBlur=0; const DWORD now=GetTickCount(); if(now-lastBlur>5000) { lastBlur=now; LOGI("[blur-guard] fn=%08x calls=%ld changes=%ld forced=%ld seen=%ld unresolved=%ld missing=%ld faults=%ld",(unsigned)mevr_game::HudBlurTick::function,mevr_game::HudBlurTick::calls.load(),mevr_game::HudBlurTick::changes.load(),mevr_game::HudBlurTick::forcedClears.load(),mevr_game::HudBlurTick::seen.load(),mevr_game::HudBlurTick::unresolved.load(),mevr_game::HudBlurTick::missing.load(),mevr_game::HudBlurTick::faults.load()); } }
         g_eng.SuppressScreenEffects(GetTickCount());
         { static DWORD tmm = 0; if (ps.valid && GetTickCount() - tmm > 500) { tmm = GetTickCount(); const std::string root = g_eng.MapRoot(g_eng.pawn()); const bool menu = _stricmp(root.c_str(), "TDMainMenu") == 0; static std::string lastRoot; if (root != lastRoot) { lastRoot = root; ++mevr_game::g_cineEpoch; mevr_game::g_cineNow=false; mevr_game::g_tutMap = _stricmp(root.c_str(), "Tutorial_p") == 0; LOGI("корень объектов pawn (карта): '%s'", root.c_str()); } if (menu != mevr_game::g_menuMap.load()) { mevr_game::g_menuMap = menu; LOGI("карта: %s — %s", root.c_str(), menu ? "главное меню: плоский кадр, стерео и тело отключены" : "игра: стерео"); } } }
         {   // проба [armcam] (только чтение): камера игры относительно решённых плеч/локтей/кистей; боковой сдвиг камеры от середины плеч и расстояния до сегментов
@@ -733,6 +747,29 @@ HRESULT WINAPI H_CreateDevice(IDirect3D9* self, UINT adapter, D3DDEVTYPE type, H
 
 using Create9_t = IDirect3D9*(WINAPI*)(UINT);
 using Create9Ex_t = HRESULT(WINAPI*)(UINT, IDirect3D9Ex**);
+using ModeCount_t = UINT(WINAPI*)(IDirect3D9*, UINT, D3DFORMAT);
+using ModeEnum_t = HRESULT(WINAPI*)(IDirect3D9*, UINT, D3DFORMAT, UINT, D3DDISPLAYMODE*);
+static ModeCount_t o_ModeCount = nullptr;
+static ModeEnum_t o_ModeEnum = nullptr;
+static mevr_game::SyntheticMode g_syntheticMode{};
+static UINT WINAPI H_ModeCount(IDirect3D9* self, UINT adapter, D3DFORMAT format) {
+    auto count = [&](UINT a,D3DFORMAT f) { return o_ModeCount(self,a,f); };
+    auto enumerate = [&](UINT a,D3DFORMAT f,UINT i,D3DDISPLAYMODE* m) { return o_ModeEnum(self,a,f,i,m); };
+    auto current = [&](UINT a,D3DDISPLAYMODE* m) { return self->GetAdapterDisplayMode(a,m); };
+    const UINT native=count(adapter,format);
+    D3DDISPLAYMODE extras[4]{};
+    const UINT presets=mevr_game::SyntheticPresetList(adapter,format,native,enumerate,current,extras,g_syntheticMode);
+    const UINT result=presets ? presets : native;
+    if(presets) LOGI("[render-mode] presets=%u adapter=%u format=%d native=%u",presets,adapter,(int)format,native);
+    return result;
+}
+static HRESULT WINAPI H_ModeEnum(IDirect3D9* self, UINT adapter, D3DFORMAT format, UINT index, D3DDISPLAYMODE* out) {
+    if (!o_ModeCount) return o_ModeEnum(self,adapter,format,index,out);
+    auto count = [&](UINT a,D3DFORMAT f) { return o_ModeCount(self,a,f); };
+    auto enumerate = [&](UINT a,D3DFORMAT f,UINT i,D3DDISPLAYMODE* m) { return o_ModeEnum(self,a,f,i,m); };
+    auto current = [&](UINT a,D3DDISPLAYMODE* m) { return self->GetAdapterDisplayMode(a,m); };
+    return mevr_game::SyntheticPresetEnum(adapter,format,index,out,count,enumerate,current,g_syntheticMode);
+}
 HMODULE g_real = nullptr;
 
 HMODULE LoadReal() {
@@ -755,6 +792,18 @@ extern "C" IDirect3D9* WINAPI MevrCreate9(UINT sdk) {
         static std::atomic<bool> patched{false};
         if (!patched.exchange(true)) {
             PatchSlot(d3dex, 16, &H_CreateDevice, &o_CreateDevice);
+            char modeText[48]{};
+            const DWORD modeLen=GetEnvironmentVariableA("MEVR_RENDER_MODE",modeText,sizeof modeText);
+            if (modeLen && modeLen<sizeof modeText) {
+                g_syntheticMode=mevr_game::ParseSyntheticMode(modeText);
+                if (g_syntheticMode.enabled) LOGI("[render-mode] requested %ux%u",g_syntheticMode.width,g_syntheticMode.height);
+                else LOGE("[render-mode] invalid requested mode");
+            }
+            // Enumeration first: if count patching fails, extra modes remain unadvertised.
+            const bool enumOk=PatchSlot(d3dex,7,&H_ModeEnum,&o_ModeEnum);
+            const bool countOk=enumOk && PatchSlot(d3dex,6,&H_ModeCount,&o_ModeCount);
+            if (!countOk) { g_syntheticMode={}; LOGE("[render-mode] hooks unavailable; using native modes"); }
+            else LOGI("[render-mode] game-menu presets enabled");
         }
         LOGI("Direct3DCreate9 -> Ex object %p (sdk %u)", d3dex, sdk);
         return d3dex;

@@ -1,4 +1,4 @@
-﻿# VR tutorial hints for Mirror's Edge: replaces key names with VR gestures in TdGameUI.int (section [TdTutorialMessages] only).
+﻿# VR tutorial hints for Mirror's Edge: replaces key names with VR gestures in TdGameUI.int (sections [TdTutorialMessages] and [TdSplashHints]; [TdPopUps] PopUp4 = cutscene skip hint).
 # PowerShell port of tools/vr_tutorial_text.py (same texts and rules), so the player install path needs no Python.
 #   powershell -ExecutionPolicy Bypass -File VrTutorialText.ps1 -Action apply|restore|check [-GameDir <game folder>]
 # Dot-source (no -Action) to get the functions: Invoke-VrTutorialText, Get-VrTutorialPaths.
@@ -10,6 +10,7 @@ param(
 )
 
 $script:VrTutMark = '; MEVR-VR-TUTORIAL-TEXT'
+$script:VrTutSections = @('[TdTutorialMessages]', '[TdSplashHints]')   # tutorial hints and loading-screen hints
 
 function New-VrTutMap([object[]]$Pairs) {
     $m = [System.Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
@@ -30,30 +31,55 @@ $script:VrTutAlias = New-VrTutMap @(
     'GBA_LookUp', '',
     'GBA_LookDown', '',
     'GBA_Look_Gamepad', '',
-    'GBA_LookAt', 'Look',
-    'GBA_Use', 'Press the interact button',
-    'GBA_InGameMenu', 'The menu button',
-    'GBA_SwitchWeapon', 'Press the weapon button',
-    'GBA_ReactionTime', 'The reaction-time button',
-    'GBA_LookBehind', 'Turn your head around'
+    'GBA_LookAt', 'Press B',
+    'GBA_Use', 'Use your hand',
+    'GBA_InGameMenu', 'Press X',
+    'GBA_SwitchWeapon', 'Grab the weapon and pull',
+    'GBA_ReactionTime', 'Press A',
+    'GBA_LookBehind', 'Turn around'
 )
 
 $script:VrTutOverride = New-VrTutMap @(
     'ButtonTestJump', 'Swing both arms up for upwards movement such as jumping. Try to jump',
     'ButtonTestCrouch', 'Crouch down (physically) for downwards movement such as crouching. Try to crouch',
+    'ButtonTestObj', 'Press X on the left controller to open the objectives screen, containing your training challenges. Open the objectives screen',
     'Slide', 'Crouch down (physically) while running to slide under the red vent',
-    'LookAt', 'Celeste is calling you over; get to her',
+    'LookAt', 'Press B (right controller) to show a red arrow pointing to your goal. Celeste is calling you over; get to her',
+    'SpeedVault', 'Swing both arms up when close to low obstacles to speed vault. This move builds momentum',
     'Barge', 'Punch the red doors open with a fast thrust of your hand',
     'Balance', 'Lean your body and raise the hand on the side you are falling to keep your balance on the beam',
     'Swing', 'Swing both arms up to jump to the red crossbar, then hold the grip with a raised hand to grab it and start swinging',
-    'SwingHint', 'Swing your body to build momentum (or thrust both arms forward), then let go to fly to the red pipe ahead. Turn your head around to turn around',
+    'SwingHint', 'Swing your body or arms to build momentum, then release the grip to fly to the red pipe ahead',
     'ClimbOne', 'Reach the pipe with a raised hand and hold the grip to climb. Look at the pipe to the left and Swing both arms up to jump',
     'ClimbTwo', 'Left stick toward the next pipe together with Swing both arms up jumps left or right between pipes',
+    'Shimmy', 'Swing both arms up to run up the wall, then grab the ledge above with the grip',
+    'PreShimmy', 'While hanging, move hand over hand to shimmy left or right. The fence here prevents you from getting up. Look around the corner to the left for a way up',
+    'ClimbUp', 'Pull yourself up with your hands to get up',
+    'VJumpGrab', 'Swing both arms up to run up the wall, turn around and swing again - the jump goes where you look. Wallrun, turn, jump is a very useful combination of moves',
+    'JumpToGrab', 'Swing both arms up to run up the wall, then grab the rooftop edge with the grip',
     'LedgeWalk', 'Use the left stick to walk along the ledge. Carefully walk out on the ledge ahead',
-    'ZipLine', 'Swing both arms up to jump to the zipline, then hold the grip with a raised hand to grab it. Move your hand to shift yourself on the line',
+    'ZipLine', 'Swing both arms up to jump to the zipline, then hold the grip with a raised hand to grab it',
     'SoftLanding', 'Release the grip and crouch down just before landing to dismount the zipline. Try to land on the soft red object below - it will break your fall',
     'CoilJump', 'Crouch down (physically) in the air to coil up and make yourself smaller. Jump (Swing both arms up) and coil over the barbed wire ahead',
-    'RollLanding', 'Crouch down (physically) just before touching the ground after a high fall to skill roll. This will smoothen out the landing'
+    'RollLanding', 'Crouch down (physically) just before touching the ground after a high fall to skill roll. This will smoothen out the landing',
+    'MeleeAttack', 'Punch with a fast thrust of your fist. This is your basic attack. Try to hit Celeste''s hands',
+    'LowMeleeAttack', 'Crouch down (physically) and punch to do a low punch',
+    'JumpKickAttack', 'Jump (Swing both arms up) at an enemy to jump kick - the kick is automatic. Damage from this attack depends on your momentum',
+    'SlideKickAttack', 'Slide into an enemy (crouch down while running) to slide kick - the kick is automatic. Slide kicks are effective for ducking under hostile attacks and connecting with a powerful stun',
+    'RearDisarm', 'Grab a hostile''s weapon from the back with the grip and pull it toward you to disarm',
+    'DiscardWeapon', 'Release the grip to drop a weapon; grab one with the grip to pick it up. To fire, pull the trigger - but don''t hit Celeste! Drop the weapon',
+    'FrontDisarm', 'When the weapon turns red, grab it with the grip and pull it toward you to disarm. Timing is very important',
+    'Interact', 'Use your hand on objects: touch buttons, grab a valve and turn it like a wheel. Open the door',
+    'Combo', 'Jump kick, then punch, punch with your fists to perform a powerful combination',
+    'RTDisarm', 'Press A (right controller) to enter slow motion when Reaction Time is available (blue reticle). This makes it easy to disarm hostiles. Running generates Reaction Time',
+    'SplashHint4', 'If you are stuck and need guidance - press B (right controller) to show a red arrow pointing in the right direction',
+    'SplashHint6', 'Touch buttons with your hand to use them, like in this elevator. Grab valves and turn them by hand'
+)
+
+# Section [TdPopUps]: cutscene skip hint (TdSPHUD popup 5). The game draws it as <Back glyph> + PopUp4 with a pad,
+# 'Press Space ' + PopUp4 without; the mod skips on any trigger held (core/cine_skip.hpp), so only the action text changes.
+$script:VrTutPopUps = New-VrTutMap @(
+    'PopUp4', 'or hold any trigger to skip'
 )
 
 # Returns @{ Text; Kind } where Kind is utf16le / utf16be / utf8bom / utf8 / bytes (no BOM, not UTF-8: byte-exact Latin-1 round trip).
@@ -80,6 +106,7 @@ function Convert-VrTutorialText([string]$Text) {
     $nl = if ($Text.Contains("`r`n")) { "`r`n" } else { "`n" }
     $out = [System.Collections.Generic.List[string]]::new()
     $inSec = $false
+    $inPop = $false
     $evaluator = [Text.RegularExpressions.MatchEvaluator] {
         param($m)
         $v = $null
@@ -89,7 +116,10 @@ function Convert-VrTutorialText([string]$Text) {
         $eq = $line.IndexOf('=')
         $key = if ($eq -ge 0) { $line.Substring(0, $eq) } else { $null }
         if ($line.StartsWith('[')) {
-            $inSec = $line.Trim() -ceq '[TdTutorialMessages]'
+            $inSec = $script:VrTutSections -ccontains $line.Trim()
+            $inPop = $line.Trim() -ceq '[TdPopUps]'
+        } elseif ($inPop -and $eq -ge 0 -and $script:VrTutPopUps.ContainsKey($key)) {
+            $line = $key + '=' + $script:VrTutPopUps[$key]
         } elseif ($inSec -and $eq -ge 0 -and $script:VrTutOverride.ContainsKey($key)) {
             $val = $line.Substring($eq + 1)
             $pre = [regex]::Match($val, '^(%[A-Za-z_]+%)*').Value   # SixAxis icons stay as they are

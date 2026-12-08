@@ -1,5 +1,6 @@
 ﻿#include "harness.hpp"
 #include "../core/fall_death.hpp"
+#include "../src/shared/gestures/traversal_params.hpp"
 
 using namespace mevr;
 
@@ -39,4 +40,10 @@ TEST(crouch_soft_requires_roll_height) {
     CHECK(CrouchSoftLanding(true, 10.41, 4.0, 0.0));    // rollMaxFall <= 0: верхней границы нет (как в traversal)
     CHECK(CrouchSoftLanding(true, 4.5, 6.0, 3.0));      // max < min: граница не ниже rollMinFall (D37)
     CHECK(!CrouchSoftLanding(true, 6.5, 6.0, 3.0));
+}
+// 08.12: падение 9.04 м (pawn 879 uu < родных 1000 uu FallingUncontrolledHeight) шло без кувырка и с уроном — порог был 9 м.
+TEST(default_roll_max_fall_matches_native_death_height) {
+    const trav::Params d;
+    CHECK(d.rollMaxFall >= 9.99);
+    CHECK(mevr::CrouchSoftLanding(true, 9.04, d.rollMinFall, d.rollMaxFall));
 }

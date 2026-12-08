@@ -90,4 +90,65 @@ inline LegEyeResult LegEyeBack(const LegEyePoint& pos, const LegEyePoint& eye,
     return res;
 }
 
+// 07.12 (спека ME_LEG_CLAMP_SWING_2026_12_07): перенос костей по одной рвал меш (повороты костей оставались от анимации).
+// Теперь нога поворачивается целиком вокруг бедра «назад-вниз», а таз двигает весь скелет одним сдвигом.
+struct LegSwingCfg {
+    double r = 20.0;          // сфера у глаза (legs.eyeClearCm)
+    double keepBelow = 50.0;  // плоскость «глаз − keepBelow» (legs.keepBelowCm), только в воздухе
+    double horizon = 110.0;   // плоскость действует ближе этого по горизонтали
+    bool air = false;
+    double maxRad = 2.6;      // ~150°: дальше нога пошла бы вверх за спиной
+};
+// Поворот точки вокруг бедра на ang по оси up×взгляд: точка впереди уходит вниз, точка снизу — назад.
+inline LegEyePoint LegSwingRotate(const LegEyePoint& p, const LegEyePoint& hip, double fwdX, double fwdY, double ang) {
+    const double L = std::sqrt(fwdX * fwdX + fwdY * fwdY);
+    if (!(L > 1e-9) || !std::isfinite(ang) || ang == 0.0) return p;
+    const double sx = -fwdY / L, sy = fwdX / L;   // s = up × fwd (sz = 0)
+    const double vx = p.x - hip.x, vy = p.y - hip.y, vz = p.z - hip.z;
+    const double c = std::cos(ang), sn = std::sin(ang), dot = sx * vx + sy * vy;
+    const double cx = sy * vz, cy = -sx * vz, cz = sx * vy - sy * vx;   // s × v
+    return {hip.x + vx * c + cx * sn + sx * dot * (1 - c), hip.y + vy * c + cy * sn + sy * dot * (1 - c), hip.z + vz * c + cz * sn};
+}
+// Насколько кость «в кадре» (0 — чисто): глубина в сфере + (в воздухе) высота над плоскостью.
+inline double LegPointDepth(const LegEyePoint& p, const LegEyePoint& eye, const LegSwingCfg& c) {
+    const double dx = p.x - eye.x, dy = p.y - eye.y, dz = p.z - eye.z;
+    double bad = 0.0;
+    if (c.r > 0.0) { const double d = std::sqrt(dx * dx + dy * dy + dz * dz); if (d < c.r) bad += c.r - d; }
+    if (c.air && c.keepBelow > 0.0 && std::sqrt(dx * dx + dy * dy) <= c.horizon) { const double over = p.z - (eye.z - c.keepBelow); if (over > 0.0) bad += over; }
+    return std::isfinite(bad) ? bad : 0.0;
+}
+inline bool LegPointBad(const LegEyePoint& p, const LegEyePoint& eye, const LegSwingCfg& c) { return LegPointDepth(p, eye, c) > 1e-9; }
+// Минимальный угол поворота ноги (рад), при котором ни одна кость не в кадре; 0 — нога и так чистая.
+// Если чистого угла нет — угол с наименьшей суммарной глубиной.
+inline double LegSwingAngle(const LegEyePoint& hip, const LegEyePoint* pts, int n, const LegEyePoint& eye, double fwdX, double fwdY, const LegSwingCfg& c) {
+    auto depth = [&](double a) { double s = 0; for (int i = 0; i < n; ++i) s += LegPointDepth(LegSwingRotate(pts[i], hip, fwdX, fwdY, a), eye, c); return s; };
+    if (n <= 0 || depth(0.0) <= 1e-9) return 0.0;
+    const double step = 0.05;   // ~3°
+    double prev = 0.0, best = 0.0, bestD = depth(0.0);
+    for (double a = step; a <= c.maxRad + 1e-9; a += step) {
+        const double d = depth(a);
+        if (d <= 1e-9) {   // уточнить границу бисекцией
+            double lo = prev, hi = a;
+            for (int k = 0; k < 20; ++k) { const double m = 0.5 * (lo + hi); (depth(m) <= 1e-9 ? hi : lo) = m; }
+            return hi;
+        }
+        if (d < bestD) { bestD = d; best = a; }
+        prev = a;
+    }
+    return best;
+}
+// Сдвиг всего скелета, чтобы таз вышел из сферы у глаза и (в воздухе) ушёл под плоскость; {0,0,0} — не нужен.
+inline LegEyePoint LegHipsShift(const LegEyePoint& hips, const LegEyePoint& eye, const LegSwingCfg& c, double floorZ) {
+    LegEyeResult r = LegEyePush(hips, eye, c.r, floorZ, 15.0, false);
+    if (!r.pushed && c.air && c.keepBelow > 0.0) r = LegEyeBelow(hips, eye, c.keepBelow, c.horizon, floorZ, 15.0, 40.0);
+    if (!r.pushed) return {0, 0, 0};
+    return {r.p.x - hips.x, r.p.y - hips.y, r.p.z - hips.z};
+}
+// Клэмп молчит в кувырке (тело поворачивается само) и 0,35 с после посадки с падения. Отрицательное время — события не было.
+inline bool LegClampQuiet(double sinceRollS, double rollDurS, double sinceFallLandS) {
+    if (sinceRollS >= 0.0 && sinceRollS < rollDurS + 0.1) return true;
+    if (sinceFallLandS >= 0.0 && sinceFallLandS < 0.35) return true;
+    return false;
+}
+
 }  // namespace mevr

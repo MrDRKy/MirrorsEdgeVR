@@ -139,3 +139,40 @@ TEST(anim_air_loop_is_reasserted_every_second) {
     for (int i = 0; i < 90 * 4; ++i) { const AnimOut o = a.Step(in); for (int k = 0; k < o.n; ++k) if (!o.cmd[k].stop && o.cmd[k].clip == BodyClip::JumpAir) ++n; }
     CHECK(n >= 3);
 }
+
+// 07.12 «поджатие должно выигрывать» (спека ME_LEG_CLAMP_SWING_2026_12_07): Coil глушит слот полёта и держит кадр.
+TEST(anim_coil_wins_over_air_loop_and_holds_last_frame) {
+    BodyAnim a; BodyAnimIn in; in.grounded = true; Run(a, in, 5);
+    in.grounded = false; in.jumped = true; in.speed = 5; Run(a, in, 1); in.jumped = false;
+    CHECK(P(Run(a, in, 150), BodyClip::JumpAir));                     // обычный полёт
+    in.tucked = true; in.airCrouch = true; in.dt = 1.0 / 90;
+    const AnimOut first = a.Step(in); bool coil = false, stop3 = false; float out = 1;
+    for (int i = 0; i < first.n; ++i) { if (first.cmd[i].stop && first.cmd[i].slot == 3) stop3 = true; if (!first.cmd[i].stop && first.cmd[i].clip == BodyClip::Coil) { coil = true; out = first.cmd[i].out; } }
+    CHECK(coil && stop3 && out < 0);                                  // слот 3 погашен, JumpCoil держит последний кадр
+    const Seen hold = Run(a, in, 300);                                // 3.3 с поджатия
+    CHECK(!P(hold, BodyClip::JumpAir) && !hold.stop2 && a.coiling());
+    in.tucked = false; in.airCrouch = false; in.tuckEnded = true;
+    const Seen rel = Run(a, in, 120);
+    CHECK(P(rel, BodyClip::CoilEnd) && P(rel, BodyClip::JumpAir));    // отпустил — выход и снова полёт
+}
+TEST(anim_coil_landing_clears_slot2) {
+    BodyAnim a; BodyAnimIn in; in.grounded = true; Run(a, in, 5);
+    in.grounded = false; in.jumped = true; in.speed = 5; Run(a, in, 1); in.jumped = false; Run(a, in, 40);
+    in.tucked = true; in.airCrouch = true; Run(a, in, 30); CHECK(a.coiling());
+    in.grounded = true; in.landed = true; in.fallHeight = 0.5;
+    const Seen land = Run(a, in, 2);
+    CHECK(land.stop2 && !a.coiling());
+}
+TEST(anim_roll_with_mesh_spin_holds_tuck_and_skips_standup) {   // 07.12: при вращении меша тело в группировке до конца кувырка, без CrouchSlideToCrouch
+    BodyAnim a; BodyAnimIn in; in.grounded = true; Run(a, in, 5);
+    in.rolled = true; in.landed = true; in.fallHeight = 8; in.rollMesh = true; in.rollDur = 0.6;
+    const Seen r = Run(a, in, 2);
+    CHECK(P(r, BodyClip::Coil)); CHECK(!P(r, BodyClip::Roll));
+    in.rolled = in.landed = false;   // Run гасит события только в своей копии
+    const Seen mid = Run(a, in, 45);   // 0.5 с кувырка: группировку никто не снял
+    CHECK(!mid.stop2); CHECK(!P(mid, BodyClip::SlideEnd));
+    in.slideEnded = true; const Seen end = Run(a, in, 2); in.slideEnded = false;
+    CHECK(end.stop2); CHECK(!P(end, BodyClip::SlideEnd));
+    in.slideEnded = true; const Seen later = Run(a, in, 2);   // следующий обычный конец подката — снова родной клип
+    CHECK(P(later, BodyClip::SlideEnd));
+}

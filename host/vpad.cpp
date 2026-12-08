@@ -47,6 +47,7 @@ VPadOutput VPadBridge::Update(const ViewsPayload& v, ReadStatus status, float dt
         out.report.rt=static_cast<uint8_t>(std::lround((pressure>bindings_.trigger_press?pressure:1.f)*255));
     }
     out.report.rx=PackAxis(rx_extra);
+    out.report.buttons|=extra_buttons;
     // XInput axes cannot express an exact snap angle. Right axes remain neutral;
     // one native consumer must apply actions.turn_rad to the room/game yaw.
     out.delivered=sink_.Send(out.report);

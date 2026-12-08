@@ -41,6 +41,7 @@ public:
     bool Alive(EngineLink& eng, uint32_t pawn = 0) {
         if (!ready_) return false;
         auto& r = eng.refl();
+        uint32_t i0 = 0; if (!r.U32(move_ + 4, &i0) || r.Obj(i0) != move_) r.Refresh();   // 08.12: GObjects мог переехать внутри тика (загрузка сцены меню) — не считать TdMove потерянным по старому адресу
         uint32_t idx = 0, vt = 0, pe = 0;
         if (!r.U32(move_ + 4, &idx) || r.Obj(idx) != move_ || !r.U32(move_, &vt) || !r.U32(vt + 61 * 4, &pe) || pe != 0x0114AB80u) { ready_ = false; return false; }
         if (pawn && ownerOk_) { uint32_t ow = 0; if (!r.U32(move_ + oOwner_, &ow) || ow != pawn) { ready_ = false; return false; } }

@@ -52,3 +52,9 @@ TEST(ladder_bar_normal_converts_from_ue_and_rejects_zero) {
     CHECK(mevr::LadderNormalFromUe(0.0f, -2.0f, &nx, &nz)); CHECK_NEAR(nx, -1.0, 1e-9); CHECK_NEAR(nz, 0.0, 1e-9);
     CHECK(!mevr::LadderNormalFromUe(0.0f, 0.0f, &nx, &nz));
 }
+TEST(ladder_bar_pipe_off_a_recessed_wall_uses_native_pipe_depth) {
+    // Stormdrain_p 08.12: стена в 23 см ЗА линией ступеней (профиль -23 по всей ширине), стержень вставал на -0.01 — «хватается у стенки».
+    // Руки игрока тянулись к трубе в 0.33-0.35 м перед линией; тело на трубе игра ставит в 0.62 м (XYOffsetPipe), как в Edge_p, где труба на 0.30.
+    CHECK_NEAR(mevr::LadderBarDepth(1, Flat(-0.23)), 0.30, 1e-9);
+    CHECK_NEAR(mevr::LadderBarDepth(1, Flat(-0.02)), 0.20, 1e-9);   // обычная стена у линии — без изменений
+}

@@ -106,20 +106,92 @@ struct NativeVrRowSpec {
     const wchar_t* choiceText[kNativeVrMaxChoices] = {};
     double choiceValue[kNativeVrMaxChoices] = {};
 };
+// 07.12 (пользователь: «более правильные расширенные настройки»; авто/выкл. переката, левша, режим тела) — страницы-категории.
+// kNativeVrRows — ПУНКТЫ (ключи полной модели), а не строки: экран показывает одну страницу, физических строк 4.
+// Индексы 0..3 сохранены (turn.smooth, rollSpin, скорость, угол) — сигнал/тесты/лог совместимы; 4..6 — новые ключи.
+// Список значений пункта задаёт его физическую строку (одно хранилище UIDataStore_TdStringList на все строки):
+//   "VSync" (готовый статический OFF/ON, НЕ заполняем) -> строка-переключатель VibrationOption;
+//   "ScreenResolution" (заполняем Empty+AddStr; Video-экран сам перезаполняет при открытии) -> ControllerConfOption;
+//   Slider -> SensitivitySlider; верхняя строка InvertAxisOption — «Category» на списке "Antialiasing" (тоже перезаполняет Video).
+// Отсюда правило страницы: не больше одного пункта на каждый список и одного слайдера (тест native_vr_pages_fit_rows).
 inline constexpr NativeVrRowSpec kNativeVrRows[] = {
-    {"VibrationOption", NativeVrRowKind::Choice, "turn.smooth", L"Turning",
-     L"Smooth: turn continuously with the right stick. Snap: turn in steps.", 0, 1, 1, 0,
-     "Antialiasing", true, 2, {L"Snap", L"Smooth"}, {0, 1}},
-    {"InvertAxisOption", NativeVrRowKind::Choice, "rollSpin", L"Roll Camera Spin",
+    {nullptr, NativeVrRowKind::Choice, "turn.smooth", L"Turn Type",
+     L"Snap: the right stick turns you in fixed steps. Smooth: the right stick turns you continuously.", 0, 1, 1, 0,
+     "VSync", false, 2, {L"Snap", L"Smooth"}, {0, 1}},
+    {nullptr, NativeVrRowKind::Choice, "rollSpin", L"Roll Camera Spin",
      L"ON: the view spins forward during a roll. OFF: comfortable soft landing.", 0, 1, 1, 0,
      "VSync", false, 2, {L"OFF", L"ON"}, {0, 1}},
-    {"SensitivitySlider", NativeVrRowKind::Slider, "turn.smoothSpeedDeg", L"Smooth Turn Speed",
+    {nullptr, NativeVrRowKind::Slider, "turn.smoothSpeedDeg", L"Smooth Turn Speed",
      L"Maximum smooth turning speed with the right stick (Smooth turning only).", 30, 360, 30, 120},
-    {"ControllerConfOption", NativeVrRowKind::Choice, "turn.snapAngleDeg", L"Snap Turn Angle",
+    {nullptr, NativeVrRowKind::Choice, "turn.snapAngleDeg", L"Snap Turn Angle",
      L"Angle of one step with the right stick (Snap turning only).", 30, 180, 15, 30,
      "ScreenResolution", true, 5, {L"30 deg", L"45 deg", L"60 deg", L"90 deg", L"180 deg"}, {30, 45, 60, 90, 180}},
+    {nullptr, NativeVrRowKind::Choice, "roll.mode", L"Landing Roll",
+     L"Normal: roll when you crouch on a high landing. Auto: always roll on a high landing. Off: never roll.", 0, 2, 1, 0,
+     "ScreenResolution", true, 3, {L"Normal", L"Auto", L"Off"}, {0, 1, 2}},
+    {nullptr, NativeVrRowKind::Choice, "input.swapSticks", L"Left-Handed Sticks",
+     L"ON: move with the right stick, turn and crouch with the left. Weapons you are given take the left hand.", 0, 1, 1, 0,
+     "VSync", false, 2, {L"OFF", L"ON"}, {0, 1}},
+    {nullptr, NativeVrRowKind::Choice, "body.mode", L"Body",
+     L"Full Body: see your legs and body. Arms Only: legs are hidden, arms keep IK; movement is unchanged.", 0, 1, 1, 0,
+     "ScreenResolution", true, 2, {L"Full Body", L"Arms Only"}, {0, 1}},
 };
-inline constexpr int kNativeVrRowCount = 4, kNativeVrValueCount = 4;   // все 4 строки — значения (ControllerConf стал углом снапа)
+inline constexpr int kNativeVrRowCount = 4, kNativeVrValueCount = 7;   // 4 физические строки, 7 пунктов
+// 08.12 (пользователь): кнопка Defaults на VR-экране сбрасывает к его умолчаниям — поворот шагом 60°, кувырок при приземлении
+// всегда (Auto), всё тело, правша. Не названное (кручение камеры, скорость плавного поворота) — как в начальном профиле установщика.
+// Порядок — kNativeVrRows: turn.smooth, rollSpin, turn.smoothSpeedDeg, turn.snapAngleDeg, roll.mode, input.swapSticks, body.mode.
+inline constexpr double kNativeVrUserDefaults[kNativeVrValueCount] = {0, 1, 180, 60, 1, 0, 0};
+inline constexpr wchar_t kNativeVrBackMarkup[] = L"<Strings:TdGameUI.TdButtonCallouts.Back>";   // вместо Cancel (штатная строка, как в ObjectivesScene)
+// Физические строки SettingsPanel (живой инвентарь 26.11) и их роль.
+enum NativeVrSlot : int { kNativeVrSlotToggle = 0, kNativeVrSlotCategory = 1, kNativeVrSlotSlider = 2, kNativeVrSlotChoice = 3 };
+inline constexpr const char* kNativeVrStockRows[kNativeVrRowCount] = {"VibrationOption", "InvertAxisOption", "SensitivitySlider", "ControllerConfOption"};
+// Страницы: пункты сверху вниз (после «Category»), -1 — пусто. Порядок любой: Y-места строк раздаются по видимому порядку.
+struct NativeVrPage { const wchar_t* name; int items[3]; };
+inline constexpr NativeVrPage kNativeVrPages[] = {
+    {L"Comfort", {0, 3, 2}},        // Smooth Turning, Snap Turn Angle, Smooth Turn Speed
+    {L"Movement", {4, 1, -1}},      // Landing Roll, Roll Camera Spin
+    {L"Body & Input", {6, 5, -1}},  // Body, Left-Handed Sticks
+};
+inline constexpr int kNativeVrPageCount = 3;
+inline constexpr NativeVrRowSpec kNativeVrCategorySpec = {
+    "InvertAxisOption", NativeVrRowKind::Choice, nullptr, L"Category",
+    L"Choose a settings page. The rows below change with the page.", 0, 2, 1, 0,
+    "Antialiasing", true, 3, {L"Comfort", L"Movement", L"Body & Input"}, {0, 1, 2}};
+// Физическая строка пункта по его списку/виду; -1 — пункт не помещается ни в одну строку.
+inline int NativeVrItemSlot(int item) {
+    if (item < 0 || item >= kNativeVrValueCount) return -1;
+    const NativeVrRowSpec& s = kNativeVrRows[item];
+    if (s.kind == NativeVrRowKind::Slider) return kNativeVrSlotSlider;
+    if (s.kind != NativeVrRowKind::Choice || !s.listTag) return -1;
+    const std::string_view t = s.listTag;
+    return t == "VSync" ? kNativeVrSlotToggle : t == "ScreenResolution" ? kNativeVrSlotChoice : -1;
+}
+inline int NativeVrClampPage(int page) { return page < 0 ? 0 : page >= kNativeVrPageCount ? kNativeVrPageCount - 1 : page; }
+// Пункт страницы в физической строке slot (-1 — строка на этой странице скрыта; для Category всегда -1).
+inline int NativeVrPageItem(int page, int slot) {
+    const NativeVrPage& p = kNativeVrPages[NativeVrClampPage(page)];
+    for (int k = 0; k < 3; ++k) if (p.items[k] >= 0 && NativeVrItemSlot(p.items[k]) == slot) return p.items[k];
+    return -1;
+}
+// Видимый порядок физических строк сверху вниз: Category, затем пункты страницы. Возвращает число строк.
+inline int NativeVrVisibleOrder(int page, int out[kNativeVrRowCount]) {
+    int n = 0; out[n++] = kNativeVrSlotCategory;
+    const NativeVrPage& p = kNativeVrPages[NativeVrClampPage(page)];
+    for (int k = 0; k < 3; ++k) { const int sl = NativeVrItemSlot(p.items[k]); if (p.items[k] >= 0 && sl >= 0) out[n++] = sl; }
+    return n;
+}
+// Навигация (фокус = видимому порядку): сосед сверху/снизу физической строки slot, по кругу; -1 — строка не видна.
+inline int NativeVrNavNeighbor(int page, int slot, bool down) {
+    int order[kNativeVrRowCount]; const int n = NativeVrVisibleOrder(page, order);
+    for (int k = 0; k < n; ++k) if (order[k] == slot) return order[(k + (down ? 1 : n - 1)) % n];
+    return -1;
+}
+// Текст значений всех пунктов для лога: «turn.smooth=1 rollSpin=0 ...».
+inline std::string NativeVrValuesText(const double (&v)[kNativeVrValueCount]) {
+    std::string s; char b[64];
+    for (int i = 0; i < kNativeVrValueCount; ++i) { std::snprintf(b, sizeof b, "%s%s=%g", i ? " " : "", kNativeVrRows[i].key, v[i]); s += b; }
+    return s;
+}
 // Пункт Choice -> значение ключа (индекс вне таблицы зажимается), значение -> ближайший пункт.
 inline double NativeVrFromChoiceIndex(const NativeVrRowSpec& s, int index) {
     if (s.choiceCount <= 0) return s.def;
@@ -131,15 +203,16 @@ inline int NativeVrChoiceIndexOf(const NativeVrRowSpec& s, double value) {
     for (int i = 0; i < s.choiceCount; ++i) { const double d = std::fabs(s.choiceValue[i] - value); if (d < bd) { bd = d; best = i; } }
     return best;
 }
-// Зависимость строк от типа поворота: скорость нужна только при Smooth, угол — только при Snap.
+// Зависимость пунктов от типа поворота: скорость нужна только при Smooth, угол — только при Snap (индексы пунктов).
 inline bool NativeVrRowEnabled(int row, double turnSmooth) {
     if (row == 2) return turnSmooth > 0.5;
     if (row == 3) return turnSmooth <= 0.5;
     return true;
 }
 inline constexpr wchar_t kNativeVrTitle[] = L"VR Settings";
+// Физическая строка по имени штатного виджета (индекс kNativeVrStockRows), -1 — не наша.
 inline int FindNativeVrRowSpec(std::string_view stock) {
-    for (int i = 0; i < kNativeVrRowCount; ++i) if (stock == kNativeVrRows[i].stock) return i;
+    for (int i = 0; i < kNativeVrRowCount; ++i) if (stock == kNativeVrStockRows[i]) return i;
     return -1;
 }
 inline double NativeVrSnap(const NativeVrRowSpec& s, double v) {
@@ -252,6 +325,25 @@ private:
     bool opened_ = false, blocked_ = false, sawBox_ = false;
     double open_[kNativeVrValueCount] = {}, last_[kNativeVrValueCount] = {};
 };
+
+// ---- 07.12 днём: VR Settings на сцене видео-настроек (TdUIScene_VideoSettingsPC) ----
+// Пользователь 07.12 (снимки Video и нашего экрана): «сделай настройки VR по подобию Video» — подложка, строки как у Video,
+// все пункты на одном экране. Сцена Video: 2 UISlider (Brightness, Contrast) + 6 UITdOptionButton. Все 7 пунктов — на одной
+// странице без Category: 1 слайдер (Smooth Turn Speed) + 6 переключателей; лишний слайдер скрыт.
+// Списки значений — существующие поля UIDataStore_TdStringList (DefaultGame.ini StringData; новые имена поля не проверены).
+// ScreenResolution и Fullscreen НЕ берём: их ApplyVideoSettings разбирает в режим экрана. Остальные поля Accept тоже читает,
+// поэтому на нашей сцене bChanged держится false (Accept и Save заперты — OptionMenu.uc:357, OnChange не зовём), Save и Defaults
+// выключены, а списки перед подменой снимаются и после закрытия возвращаются (статические списки Video сам не перезаполняет).
+inline constexpr int kNativeVrVideoOrder[kNativeVrValueCount] = {0, 2, 3, 5, 6, 4, 1};   // сверху вниз: поворот (тип, скорость, угол), стики, тело, кувырок (07.12: «логичный порядок»)
+inline constexpr const char* kNativeVrVideoLists[kNativeVrValueCount] = {
+    "VSync", "Antialiasing", nullptr, "TextureDetail", "GraphicsQuality", "PhysXSupport", "TTCompareData"};
+inline bool NativeVrVideoListForbidden(std::string_view t) { return t == "ScreenResolution" || t == "Fullscreen"; }
+inline const char* NativeVrVideoList(int item) {
+    if (item < 0 || item >= kNativeVrValueCount || kNativeVrRows[item].kind != NativeVrRowKind::Choice) return nullptr;
+    const char* t = kNativeVrVideoLists[item];
+    return t && !NativeVrVideoListForbidden(t) ? t : nullptr;
+}
+inline constexpr wchar_t kNativeVrVideoSaveHint[] = L"Changes apply immediately and are saved. Press Back to return.";
 
 // Отсечение записи в стоковый профиль (доказательство по UC, research/me-uc/TdGame/TdUIScene_OptionMenu.uc):
 //  - все пути записи значений строк идут через OptionObjects: SaveWidgetValues (403-420) зовут OnOptionValueChanged

@@ -20,6 +20,38 @@ $log = Join-Path $env:LOCALAPPDATA 'MeVR\updater.log'
 function Log([string]$Message) {
     try { [IO.Directory]::CreateDirectory((Split-Path $log)) | Out-Null; [IO.File]::AppendAllText($log, "$(Get-Date -Format o) $Message`r`n") } catch {}
 }
+# 08.12: window shown while the launcher is closed for an update (the user saw everything vanish and thought it broke).
+# Separate hidden PowerShell process: closes itself when this updater exits; stage text comes from update_status.txt.
+$updateStatus = Join-Path $env:LOCALAPPDATA 'MeVR\update_status.txt'
+function Set-MevrUpdateStatus([string]$Text) {
+    try { [IO.Directory]::CreateDirectory((Split-Path $updateStatus)) | Out-Null; [IO.File]::WriteAllText($updateStatus, $Text) } catch {}
+}
+function Start-MevrUpdateSplash {
+    $code = @'
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+[Windows.Forms.Application]::EnableVisualStyles()
+$pp = __PID__; $sf = '__STATUS__'
+$f = New-Object Windows.Forms.Form
+$f.Text = "Mirror's Edge VR"; $f.FormBorderStyle = 'FixedDialog'; $f.ControlBox = $false; $f.StartPosition = 'CenterScreen'
+$f.ClientSize = New-Object Drawing.Size(440, 136); $f.TopMost = $true; $f.BackColor = [Drawing.Color]::White; $f.ShowInTaskbar = $true
+$t = New-Object Windows.Forms.Label; $t.Text = "Updating Mirror's Edge VR..."; $t.Font = New-Object Drawing.Font('Segoe UI', 13, [Drawing.FontStyle]::Bold); $t.SetBounds(20, 12, 400, 30)
+$s = New-Object Windows.Forms.Label; $s.Text = 'Preparing...'; $s.Font = New-Object Drawing.Font('Segoe UI', 10); $s.SetBounds(20, 46, 400, 22)
+$b = New-Object Windows.Forms.ProgressBar; $b.Style = 'Marquee'; $b.MarqueeAnimationSpeed = 30; $b.SetBounds(20, 76, 400, 18)
+$n = New-Object Windows.Forms.Label; $n.Text = 'Please wait. The launcher will reopen automatically.'; $n.Font = New-Object Drawing.Font('Segoe UI', 9); $n.ForeColor = [Drawing.Color]::DimGray; $n.SetBounds(20, 104, 400, 20)
+$f.Controls.AddRange(@($t, $s, $b, $n))
+$tm = New-Object Windows.Forms.Timer; $tm.Interval = 300
+$tm.Add_Tick({ if (-not (Get-Process -Id $pp -ErrorAction SilentlyContinue)) { $tm.Stop(); $f.Close(); return }; try { $x = [IO.File]::ReadAllText($sf).Trim(); if ($x) { $s.Text = $x } } catch {} })
+$tm.Start(); [void]$f.ShowDialog()
+'@
+    $code = $code.Replace('__PID__', [string]$PID).Replace('__STATUS__', $updateStatus.Replace("'", "''"))
+    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))
+    # CreateNoWindow, not -WindowStyle Hidden: SW_HIDE from STARTUPINFO would hide the form itself (first window of the process).
+    try {
+        $psi = New-Object Diagnostics.ProcessStartInfo((Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'), "-NoProfile -STA -ExecutionPolicy Bypass -EncodedCommand $enc")
+        $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+        [void][Diagnostics.Process]::Start($psi)
+    } catch { Log "Update window failed: $($_.Exception.Message)" }
+}
 function Parse-Version([string]$Text) {
     if ($Text -notmatch '^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$') { return $null }
     return @{ Major=[bigint]$Matches[1]; Minor=[bigint]$Matches[2]; Patch=[bigint]$Matches[3]; Pre=$Matches[4]; Text=$Text.TrimStart('v') }
@@ -62,6 +94,7 @@ function Get-MevrReleases($Repository,$Current) {
 $versionPath = Join-Path $root 'VERSION'
 $result = [ordered]@{ currentVersion=''; latestVersion=''; updateAvailable=$false }
 try {
+    if ($Apply -and $RestartLauncher) { Set-MevrUpdateStatus 'Preparing...'; Start-MevrUpdateSplash }
     if ($Apply -or $Recover -or $NeedsRecovery) {
         . (Join-Path $PSScriptRoot 'UpdateApply.ps1')
         $mutexKey=Split-Path (Get-MevrJournalDirectory $root) -Leaf
@@ -100,7 +133,7 @@ try {
         if (-not $FeedOverride -or -not [IO.Path]::GetFullPath($root).StartsWith($testRoot,[StringComparison]::OrdinalIgnoreCase) -or -not [IO.Path]::GetFullPath($TestResult).StartsWith($testRoot,[StringComparison]::OrdinalIgnoreCase)) { throw 'Test result path is not isolated.' }
         [IO.File]::WriteAllText($TestResult,'ok')
     }
-    if ($Apply -and $RestartLauncher) { $updateMutex.ReleaseMutex(); $updateLocked=$false; Start-Process -FilePath (Join-Path $root 'MirrorsEdgeVR.exe') }
+    if ($Apply -and $RestartLauncher) { Set-MevrUpdateStatus 'Done. Starting the launcher...'; $updateMutex.ReleaseMutex(); $updateLocked=$false; Start-Process -FilePath (Join-Path $root 'MirrorsEdgeVR.exe') }
 } catch {
     Log $_.Exception.Message
     if ($Apply -or $Recover -or $NeedsRecovery) {

@@ -7,7 +7,7 @@ struct XboxReport {
     uint16_t buttons=0; uint8_t lt=0, rt=0;
     int16_t lx=0, ly=0, rx=0, ry=0;
 };
-namespace xbox { constexpr uint16_t A=0x1000, B=0x2000, X=0x4000, Y=0x8000, Start=0x0010, LB=0x0100; }
+namespace xbox { constexpr uint16_t A=0x1000, B=0x2000, X=0x4000, Y=0x8000, Start=0x0010, Back=0x0020, LB=0x0100; }
 struct ReportSink { virtual ~ReportSink()=default; virtual bool Send(const XboxReport&)=0; };
 struct VPadBindings {
     uint16_t jump=xbox::LB, slide=0,   // ME (TdInput.ini): Jump=LeftShoulder, Crouch/slide=LeftTrigger (slide выдаётся как lt=255)
@@ -29,6 +29,7 @@ public:
     VPadBridge& operator=(const VPadBridge&)=delete;
     VPadOutput Update(const ViewsPayload&, ReadStatus status, float dt_s);
     bool Release();
+    uint16_t extra_buttons=0;   // кнопки поверх маппинга, выставляет владелец (импульс Back пропуска катсцены, core/cine_skip.hpp)
     float rx_extra=0;   // [-1..1]: правый стик, выставляется владельцем (тело следует за головой + стик пользователя)
 private:
     MoveOut NeutralActions();

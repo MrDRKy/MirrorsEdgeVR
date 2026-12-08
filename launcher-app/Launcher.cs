@@ -367,7 +367,9 @@ sealed class Launcher : Form {
                 parameters += " -TestConfigDir "+Quote(cfg)+" -TestDesktopDirectory "+Quote(desk)+" -TestResult "+Quote(result);
             } else parameters += " -RestartLauncher";
             if (Value("--feed")!=null) parameters += " -FeedOverride "+Quote(Value("--feed"));
-            Process.Start(new ProcessStartInfo("powershell.exe",parameters){UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=root}); Close();
+            Process.Start(new ProcessStartInfo("powershell.exe",parameters){UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=root});
+            if (!test) { update.Text="Updating… reopening soon"; await Task.Delay(1500); }   // 08.12: окно прогресса апдейтера успевает появиться до закрытия лаунчера
+            Close();
         } catch(Exception ex) { Log("Update start: "+ex.Message); MessageBox.Show(this,ex.Message,"Mirror's Edge VR",MessageBoxButtons.OK,MessageBoxIcon.Error); update.Enabled=true; update.Text="Update to v"+latest; }
     }
 }

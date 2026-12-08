@@ -104,3 +104,52 @@ TEST(leg_eye_back_already_behind_untouched_and_blend_scales) {
     CHECK(!LegEyeBack({50, 10, 90}, eye, 1, 0, 30, 0.0).pushed);   // blend 0 — выключено
     CHECK(!LegEyeBack({50, 10, 90}, eye, 0, 0, 30, 1.0).pushed);   // вырожденный взгляд
 }
+
+// 07.12 (спека ME_LEG_CLAMP_SWING_2026_12_07): нога поворачивается целиком вокруг бедра, таз двигает весь скелет.
+namespace {
+double D(const LegEyePoint& a, const LegEyePoint& b) { return std::sqrt((a.x-b.x)*(a.x-b.x)+(a.y-b.y)*(a.y-b.y)+(a.z-b.z)*(a.z-b.z)); }
+}
+TEST(leg_swing_rotate_keeps_lengths_and_moves_forward_point_down) {
+    const LegEyePoint hip{0, 0, 100}, knee{40, 0, 100};
+    const LegEyePoint r = LegSwingRotate(knee, hip, 1, 0, 3.14159265358979 / 2);
+    CHECK_NEAR(D(r, hip), 40, 1e-6); CHECK_NEAR(r.z, 60, 1e-6); CHECK_NEAR(r.x, 0, 1e-6);   // вперёд -> вниз
+    const LegEyePoint foot{0, 0, 60}; const LegEyePoint f = LegSwingRotate(foot, hip, 1, 0, 3.14159265358979 / 2);
+    CHECK_NEAR(f.x, -40, 1e-6); CHECK_NEAR(f.z, 100, 1e-6);                                // вниз -> назад
+    const LegEyePoint side = LegSwingRotate({0, 30, 100}, hip, 1, 0, 1.0); CHECK_NEAR(side.y, 30, 1e-9); CHECK_NEAR(side.z, 100, 1e-9);   // по оси не двигается
+}
+TEST(leg_swing_angle_zero_when_leg_clear) {
+    LegSwingCfg c; c.air = true;
+    const LegEyePoint eye{0, 0, 170}, hip{0, 0, 95}; const LegEyePoint pts[3] = {{0, 0, 50}, {0, 0, 8}, {10, 0, 2}};
+    CHECK_NEAR(LegSwingAngle(hip, pts, 3, eye, 1, 0, c), 0, 0);
+}
+TEST(leg_swing_tucked_knee_rotates_whole_leg_out_of_view_intact) {
+    LegSwingCfg c; c.air = true;   // r 20, плоскость глаз-50, радиус 110
+    const LegEyePoint eye{0, 0, 170}, hip{0, 0, 105};
+    const LegEyePoint pts[3] = {{35, 0, 135}, {20, 0, 95}, {32, 0, 90}};   // поджатие: колено вперёд-вверх у плоскости
+    CHECK(LegPointBad(pts[0], eye, c));
+    const double a = LegSwingAngle(hip, pts, 3, eye, 1, 0, c);
+    CHECK(a > 0.05 && a < 2.7);
+    LegEyePoint q[3]; for (int i = 0; i < 3; ++i) { q[i] = LegSwingRotate(pts[i], hip, 1, 0, a); CHECK(!LegPointBad(q[i], eye, c)); }
+    CHECK_NEAR(D(q[0], hip), D(pts[0], hip), 1e-6); CHECK_NEAR(D(q[1], q[0]), D(pts[1], pts[0]), 1e-6); CHECK_NEAR(D(q[2], q[1]), D(pts[2], pts[1]), 1e-6);
+    CHECK(LegSwingAngle(hip, pts, 3, eye, 1, 0, LegSwingCfg{}) < a + 1e-9);   // на земле плоскости нет — угол не больше
+}
+TEST(leg_swing_minimal_angle_not_overshooting) {
+    LegSwingCfg c; c.air = true;
+    const LegEyePoint eye{0, 0, 170}, hip{0, 0, 105}; const LegEyePoint pts[1] = {{35, 0, 135}};
+    const double a = LegSwingAngle(hip, pts, 1, eye, 1, 0, c);
+    CHECK(!LegPointBad(LegSwingRotate(pts[0], hip, 1, 0, a), eye, c));
+    CHECK(LegPointBad(LegSwingRotate(pts[0], hip, 1, 0, a - 0.02), eye, c));   // чуть меньше — ещё в кадре
+}
+TEST(leg_hips_shift_moves_out_of_sphere_and_below_plane) {
+    LegSwingCfg c; const LegEyePoint eye{0, 0, 170};
+    const LegEyePoint d = LegHipsShift({10, 0, 165}, eye, c, kNaN);
+    CHECK_NEAR(D({10 + d.x, d.y, 165 + d.z}, eye), 20, 1e-6);
+    CHECK_NEAR(D(LegHipsShift({0, 0, 100}, eye, c, kNaN), {0, 0, 0}), 0, 0);   // далеко — без сдвига
+    c.air = true; const LegEyePoint e = LegHipsShift({30, 0, 150}, eye, c, kNaN);
+    CHECK(150 + e.z <= 170 - 50 + 1e-6);                                        // в воздухе — под плоскость
+}
+TEST(leg_clamp_quiet_in_roll_and_after_fall_landing) {
+    CHECK(LegClampQuiet(0.5, 1.27, 9));  CHECK(LegClampQuiet(1.3, 1.27, 9)); CHECK(!LegClampQuiet(1.5, 1.27, 9));
+    CHECK(LegClampQuiet(9, 1.27, 0.2));  CHECK(!LegClampQuiet(9, 1.27, 0.4));
+    CHECK(!LegClampQuiet(-1, 1.27, -1));   // событий не было
+}

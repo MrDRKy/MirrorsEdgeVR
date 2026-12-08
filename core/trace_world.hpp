@@ -10,6 +10,7 @@
 #include <cmath>
 #include <vector>
 #include "../src/shared/gestures/traversal.hpp"
+#include "pipe_grip.hpp"
 namespace mevr {
 struct TraceHit {
     bool hit = false;
@@ -107,6 +108,19 @@ class TraceWorld : public trav::WorldQuery {
         return false;
     }
     void setHooks(const std::vector<trav::HookPoint>* h) { hooks_ = h; }
+    // Трубы (TdLadderVolume тип 1): цилиндр захвата вокруг оси (core/pipe_grip.hpp), ближайшая труба к пути кисти
+    void setPipes(const std::vector<pipe::Pipe>* p) { pipes_ = p; }
+    bool pipePoint(const trav::V3& a, const trav::V3& b, double grabR, double r, trav::V3& anchor, trav::V3& n) const override {
+        if (!pipes_) return false;
+        double best = 1e9; bool found = false;
+        for (const auto& pp : *pipes_) {
+            grip::Vec an, nn; double d = 0;
+            if (!pipe::Capture(pp, {a.x, a.y, a.z}, {b.x, b.y, b.z}, r, grabR, pipeMaxWrapDeg, an, nn, &d) || d >= best) continue;
+            best = d; anchor = {an.x, an.y, an.z}; n = {nn.x, nn.y, nn.z}; found = true;
+        }
+        return found;
+    }
+    double pipeMaxWrapDeg = 80.0;   // точка хвата не дальше этого угла от нормали трубы к игроку (за трубу — стена)
     bool barPoint(const trav::V3& P, const trav::V3& D, double maxDist, trav::V3& anchor) const override {
         if (!bars_) return false;
         double best = maxDist; bool found = false;
@@ -155,6 +169,7 @@ class TraceWorld : public trav::WorldQuery {
     const TraceIf* t_;
     const std::vector<trav::HookPoint>* hooks_;
     const std::vector<trav::Box>* bars_ = nullptr;
+    const std::vector<pipe::Pipe>* pipes_ = nullptr;
     // Измерено в игре (2026-10-15): HitLocation точен только у длинных трасс (конец далеко за поверхностью); короткая трасса,
     // конец которой чуть заходит в геометрию, возвращает позицию со смещением в несколько uu. Поэтому каждый свип удлиняется
     // до kExt метров вдоль направления, а попадание дальше исходной длины отбрасывается. Нулевая длина — проверка пересечения.

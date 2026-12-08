@@ -183,7 +183,9 @@ struct FrameOut {
         mevr::SniperLaserView fr;
         const bool haveLaser = g_sniperLaser.Read(fr);
         const bool haveLens = st->lensActive && st->lensTex && st->lensAlpha[eye] > 0.004f;
-        if (!haveLaser && !haveLens) return true;   // выключено/не успел — не ошибка
+        NavArrowView nav;   // 07.12 стрелка «куда бежать» на B (game/nav_arrow.hpp): рисуется в этом же проходе
+        const bool haveNav = g_navArrow.Read(nav, GetTickCount64());
+        if (!haveLaser && !haveLens && !haveNav) return true;   // выключено/не успел — не ошибка
         IDirect3DStateBlock9* sb=nullptr;
         if(FAILED(d->CreateStateBlock(D3DSBT_ALL,&sb))||!sb)return false;
         if(FAILED(sb->Capture())) { sb->Release();return false; }
@@ -271,6 +273,34 @@ struct FrameOut {
                 if (mevr::LaserStrip(va, vb, halfW, D3DCOLOR_ARGB((DWORD)(150*fade),255,60,60), D3DCOLOR_ARGB((DWORD)(230*fade),255,40,40), sv))
                     cineDraw(d,D3DPT_TRIANGLESTRIP,2,sv,sizeof(mevr::LaserVert));
                 if (nFan) cineDraw(d,D3DPT_TRIANGLEFAN,16,dv,sizeof(mevr::LaserVert));
+            }
+            if (haveNav) {   // стрелка «куда бежать»: одна геометрия в мире от середины глаз для обоих глаз (стерео-корректно), математика — core/nav_arrow.hpp
+                const mevr::EyeFrame& e0 = st->eyeF[0]; const mevr::EyeFrame& e1 = st->eyeF[1];
+                const mevr::Vec3 mid = (e0.pos + e1.pos) * 0.5f, fwd = e0.fwd + e1.fwd;
+                float tmin = 10.f;   // наименьшая половина горизонтального FOV (tan) обоих глаз — край поля зрения для цели за спиной
+                for (int k = 0; k < 2; ++k) tmin = std::min({tmin, std::fabs(std::tan(st->cur[k].fov.left)), std::fabs(std::tan(st->cur[k].fov.right))});
+                const mevr::NavArrowShape sh = mevr::NavArrowBuild(mid, fwd, mevr::Vec3{nav.target[0], nav.target[1], nav.target[2]}, upm, mevr::NavEdgeYaw(tmin));
+                { static ULONGLONG tb = 0; const ULONGLONG nw = GetTickCount64(); if (eye == 0 && !sh.ok && nw - tb > 1000) { tb = nw; Say(0,"[nav-draw] форма не построена (цель над/под головой?)"); } }
+                if (sh.ok) {
+                    mevr::LaserVert av[mevr::NavArrowShape::kVertexCount]; int na = 0;
+                    for (int t = 0; t < sh.triangleCount; ++t) {
+                        mevr::LaserVert tv[3]; bool okT = true;
+                        for (int k = 0; k < 3 && okT; ++k) {
+                            const int vi = 3 * t + k;
+                            const mevr::Vec3 r = toEye(sh.v[vi]);
+                            if (!(r.z < -0.05f)) { okT = false; break; }   // за ближней плоскостью — треугольник пропускаем
+                            const mevr::QuadVert q = mevr::ProjectEyePoint(r, tl, tr, tu, td, 0, 0, (float)w, (float)h);
+                            const float bright = std::max(0.f, std::min(1.f, sh.brightness[vi]));
+                            const float a = std::max(0.f, std::min(1.f, nav.alpha * sh.alpha[vi]));
+                            const DWORD rgb = (DWORD)(255.f * bright + 0.5f);
+                            const DWORD green = (DWORD)(30.f * bright + 0.5f);
+                            tv[k] = {q.x, q.y, 0.f, q.rhw, D3DCOLOR_ARGB((DWORD)(225.f * a), rgb, green, green)};
+                        }
+                        if (okT) for (int k = 0; k < 3; ++k) av[na++] = tv[k];
+                    }
+                    if (na) cineDraw(d, D3DPT_TRIANGLELIST, na / 3, av, sizeof(mevr::LaserVert));
+                    { static ULONGLONG tl = 0; const ULONGLONG nw = GetTickCount64(); if (eye == 0 && nw - tl > 1000) { tl = nw; Say(0,"[nav-draw] глаз0: треугольников %d из %d, alpha=%.2f, relYaw=%.0f°, край=%d", na / 3, sh.triangleCount, nav.alpha, sh.relYaw * 57.2958f, (int)sh.edge); } }
+                }
             }
         }
         d->EndScene();

@@ -7,6 +7,7 @@ namespace mevr {
 // ownMove — идёт собственный клип/состояние мода (удар в прыжке, разоружение SnatchFwd); dead — игрок мёртв (Health<=0).
 struct CineSample { int ignoreMove = 0; int phys = 1; bool viewTargetPawn = true, viewTargetKnown = false; float renderDistUu = -1.f; bool ownMove = false, dead = false;
     bool freeLookState = false;   // 27.11: контроллер в состоянии "Ropeburn" (скриптовое сбивание с ног, окно захвата оружия): взгляд свободен, это не катсцена
+    bool knownBagScene = false;  // SeqAct_Interp подтверждает сцену передачи сумки на Edge_p
 };
 class CineDetect {
 public:
@@ -14,6 +15,7 @@ public:
     // Жёсткий признак: камеру ведёт игра (ViewTarget не пешка, дальняя камера при блокировке) или пешка без физики (phys 0) при блокировке ввода.
     static bool Hard(const CineSample& s) {
         if (s.dead) return false;   // HMD 26.11: при смерти экран чёрный, рамку не показывать
+        if (s.knownBagScene && !s.ownMove && !s.freeLookState && s.ignoreMove >= 2 && s.phys == 4) return true;
         if (s.ignoreMove > 0 && s.phys == 0) return true;
         if (s.viewTargetKnown && !s.viewTargetPawn) return true;
         return s.ignoreMove >= 2 && s.renderDistUu > kFarUu && s.renderDistUu < kLoadUu;

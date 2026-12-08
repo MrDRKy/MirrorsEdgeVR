@@ -34,6 +34,7 @@
 #include "../core/spectator_layout.hpp"
 #include "../core/spectator_cam.hpp"
 #include "../core/panel_uv.hpp"
+#include "nav_arrow.hpp"
 
 void MevrGameLog(const char* fmt, ...);
 namespace mevr_game {
@@ -221,6 +222,7 @@ struct Stereo {
             m.in.turnInputFrozen = (v.flags & 8u) != 0;
             m.in.yShift = (v.flags & 2u) ? 0.0 : 1.6;   // бит1 flags: пространство STAGE (пол = 0), иначе LOCAL
             m.in.stickClick = (v.buttons & 16u) != 0; m.in.crouchBtn = (v.buttons & 2u) != 0;
+            g_navBtn.store((v.buttons & 4096u) != 0 && !(v.flags & 8u)); g_navBtnMs.store(GetTickCount64());   // физическая правая B -> стрелка «куда бежать» (game/nav_arrow.hpp); открыто VR-меню — нет
             m.in.runIntensity = v.run_intensity; m.in.headTurnFast = (v.gest_blocked & vrgest::BlockHeadTurnFast) != 0;
             m.jump_seq = v.jump_seq; m.gameplay = lastStereo && !fovScripted_ && c0recent(); m.stamp_ms = GetTickCount64();   // хостовый признак (быстрый разворот игры) не отнимает тело: быстрый поворот игрока принимался за катсцену; катсцены ловит FOV
             if (v.flags & 8u) { m.in.stickL[0] = m.in.stickL[1] = m.in.stickR[0] = m.in.stickR[1] = 0; m.in.stickClick = false; m.in.crouchBtn = false; m.in.runIntensity = 0; m.in.headTurnFast = false; m.in.grip[0] = m.in.grip[1] = m.in.trigger[0] = m.in.trigger[1] = false; }   // бит3 flags: открыто VR-меню хоста — тело остаётся у нас (камера не отваливается), ввод заморожен
@@ -281,10 +283,14 @@ struct Stereo {
             const bool fovScr = fovScripted_ && !mevr::NativeMenuFovScriptedSuppressed(fovScripted_, nativeMenuSeenMs_ && now >= nativeMenuSeenMs_ ? now - nativeMenuSeenMs_ : ~0ull);
             const auto mode = mevr::ResolveCineMode(cineSettings.mode, static_cast<mevr::CineMode>(g_cineSceneMode.load()),
                                                    g_tutMap.load() && !g_cineCamDriven.load(), g_cineGrabWindow.load());
-            const bool on=mode==mevr::CineComfort && (g_cineNow.load()||fovScr) && c0recent() &&
-                !g_menuMap.load() && !modal && !(v.flags&8u) && tracking.known && tracking.head && v.session_state==5;
+            // R2 08.12 (MEVR_MENUCINE=1, по умолч. выкл.): куллинг уровня меню — камера матине ездит до ~60°, а глаз держит курс входа,
+            // движок отсекает по камере. Проба: в главном меню вид следует за камерой в режиме «Комфорт», как в катсценах.
+            static const bool menuCine = [] { const char* e = std::getenv("MEVR_MENUCINE"); return e && e[0] == '1'; }();
+            const bool menuCineOn = menuCine && g_menuMap.load() && !modal && c0recent() && !(v.flags&8u) && tracking.known && tracking.head && v.session_state==5;
+            const bool on=menuCineOn || (mode==mevr::CineComfort && (g_cineNow.load()||fovScr) && c0recent() &&
+                !g_menuMap.load() && !modal && !(v.flags&8u) && tracking.known && tracking.head && v.session_state==5);
             auto present = cineSettings;
-            present.mode = mode == mevr::CineComfort ? mevr::CineComfort : 0;
+            present.mode = (mode == mevr::CineComfort || menuCineOn) ? mevr::CineComfort : 0;
             if(!on && cineView.active()) {   // 30.11: игра явно вернула управление — без 1.2 с затухания «мигания» детектора (оно для кратких провалов внутри сцены)
                 const auto gcx = mevr::GameControlFromPacked(g_gameCtl.load()); const uint64_t stx = g_gameCtlStamp.load(); const ULONGLONG nwx = GetTickCount64();
                 if (mevr::GameControlIntact(gcx) && stx && nwx >= stx && nwx - stx < 300 && !g_cineNow.load()) cineView.ForceExit();
@@ -362,6 +368,13 @@ struct Stereo {
                 base.fwd = {cs, sn, 0}; base.right = {-sn, cs, 0}; base.up = {0, 0, 1};
             }
             if (scriptedNow() && !g_menuMap.load() && !cine) { base.fwd = entryCam.fwd; base.right = entryCam.right; base.up = entryCam.up; }
+            // 08.12 (пользователь: «камера кулинга и моя камера всегда синхронизированы»): в главном меню курс вида — курс камеры матине,
+            // по которой движок отсекает; голова поверх (рецентр при входе — drive_service). Выкл.: MEVR_MENU_YAWFOLLOW=0.
+            static const bool menuYawFollow = [] { const char* e = std::getenv("MEVR_MENU_YAWFOLLOW"); return !e || e[0] != '0'; }();
+            if (menuYawFollow && g_menuMap.load() && !cine) {
+                const float hl = std::sqrt(cam.fwd.x * cam.fwd.x + cam.fwd.y * cam.fwd.y);
+                if (hl > 0.2f) { const float fx = cam.fwd.x / hl, fy = cam.fwd.y / hl; base.fwd = {fx, fy, 0}; base.right = {-fy, fx, 0}; base.up = {0, 0, 1}; }
+            }
             mevr::Pose pz = pose;
             if (cine) {   // смещение головы от опоры ограничено 0.3 м (одинаково для обоих глаз - межзрачковое сохраняется), остальное срезается: жёсткая позиция без прилипания к лицу
                 const mevr::Vec3 c = head.p - refEff().pos; const float n = std::sqrt(c.x * c.x + c.y * c.y + c.z * c.z), lim = 0.3f;
@@ -917,6 +930,18 @@ struct Stereo {
     HRESULT Dup(IDirect3DDevice9* d, F&& issue) {
         D3DVIEWPORT9 was{};
         if (FAILED(d->GetViewport(&was))) return issue();
+        {   // Opt-in witness: confirm UE's actual scene target and viewport, not only CreateDevice.
+            static const bool renderProbe = [] { char b[48]{}; return GetEnvironmentVariableA("MEVR_RENDER_MODE",b,sizeof b)>0; }();
+            static unsigned renderProbeCount=0;
+            if (renderProbe && renderProbeCount<3) {
+                IDirect3DSurface9* rt=nullptr; D3DSURFACE_DESC desc{};
+                const bool valid=SUCCEEDED(d->GetRenderTarget(0,&rt)) && rt && SUCCEEDED(rt->GetDesc(&desc));
+                MevrGameLog("[render-mode] scene viewport=%lux%lu+%lu+%lu rt=%lux%lu valid=%d scene=%ux%u",
+                    (unsigned long)was.Width,(unsigned long)was.Height,(unsigned long)was.X,(unsigned long)was.Y,
+                    (unsigned long)desc.Width,(unsigned long)desc.Height,(int)valid,sceneW,sceneH);
+                if(rt)rt->Release(); ++renderProbeCount;
+            }
+        }
         inDup = true;
         HRESULT hr = D3D_OK;
         static const bool psFixOn = [] { char b[8]; return !(GetEnvironmentVariableA("MEVR_PSFIX", b, 8) && b[0] == '0'); }();   // MEVR_PSFIX=0 — отключить подмену PS-констант (для сравнения)

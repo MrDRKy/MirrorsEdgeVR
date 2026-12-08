@@ -65,6 +65,32 @@ TEST(native_menu_pause_fov_script_suppressed_only_shortly_after_close) {
     CHECK(!NativeMenuFovScriptedSuppressed(true, 1000));
     CHECK(!NativeMenuFovScriptedSuppressed(false, 0));
 }
+TEST(native_button_bar_restore_fires_on_scene_change_then_settles_with_delays) {
+    // 08.12, P3 «красные подложки пропадают в шлеме»: игра ставит SetOpacity(0) кнопкам панели при подключённом vpad
+    // (TdUIButtonBar.uc:53,61) в PostInitialize и в делегате смены контроллера — возвращаем сразу и с задержками.
+    NativeButtonBarRestore r;
+    CHECK(r.Step("TdUIScene_MainMenu ", 1000));     // новая сцена — сразу
+    CHECK(!r.Step("TdUIScene_MainMenu ", 1050));    // без изменений стека не дёргаем SetOpacity каждый тик
+    CHECK(r.Step("TdUIScene_MainMenu ", 1100));
+    CHECK(!r.Step("TdUIScene_MainMenu ", 1250));
+    CHECK(r.Step("TdUIScene_MainMenu ", 1300));
+    CHECK(!r.Step("TdUIScene_MainMenu ", 1650));
+    CHECK(r.Step("TdUIScene_MainMenu ", 1700));
+    CHECK(!r.Step("TdUIScene_MainMenu ", 9000));    // четыре прохода сделаны — дальше тишина
+    CHECK(r.Step("TdUIScene_MainMenu TdUIScene_VideoSettingsPC ", 9100));   // открылась вложенная сцена — заново
+    CHECK(!r.Step("TdUIScene_MainMenu TdUIScene_VideoSettingsPC ", 9150));
+}
+TEST(native_button_bar_restore_restarts_when_scenes_close_and_ignores_clock_rewind) {
+    NativeButtonBarRestore r;
+    CHECK(r.Step("TdUIScene_SPPause ", 2000));      // открылась пауза — сразу
+    CHECK(r.Step("", 2010));                        // сцены закрылись: пустой стек — тоже новая сигнатура
+    CHECK(!r.Step("", 2005));                       // часы ушли назад: без пересчёта задержки и без underflow
+    CHECK(!r.Step("", 2109));                       // смена стека в 2010: повтор только через 100 мс
+    CHECK(r.Step("", 2110));
+    CHECK(!r.Step("", 2150));
+    CHECK(r.Step("", 2310));                        // третий проход: +300 мс от смены
+}
+
 TEST(native_menu_pause_overlay_captures_only_the_backbuffer_quad) {
     const auto capture = [](uint32_t owner, bool pauseQuad, bool bb, bool depth, bool full) {
         return MenuSceneOverlayCapture(true, false, true, owner, pauseQuad, bb, depth, true, 3840, 3840, true, full);

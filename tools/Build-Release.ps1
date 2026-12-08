@@ -76,7 +76,9 @@ try {
                 $nearStart=[Math]::Max(0,$m.Index-24); $near=$view.Substring($nearStart,[Math]::Min(80,$view.Length-$nearStart))
                 $allowHost=($relative -eq 'build\host\mevr_host.exe' -and $m.Value -ieq 'token' -and $near -match '(expecting another \\u token to begin|OpenProcessToken\x00|GetTokenInformation\x00|_CancellationToken(?:Registration|Callback)@)')
                 $allowMetadata=($relative -eq 'MirrorsEdgeVR.exe' -and $m.Value -ieq 'dima' -and $near -match '\x00(?:set|get)_BackgroundImage(?:Layout)?\x00')
-                if (-not ($allowLicense -or $allowHost -or $allowMetadata)) { throw "Sensitive match in $relative : $($m.Value)" }
+                # UE3 property name TdUIButtonBarButton.BackgroundImageComponent (button-bar fix, 08.12) contains 'dIma' by accident.
+                $allowEngineName=($relative -eq 'build\game\d3d9.dll' -and $m.Value -ieq 'dima' -and $near -match 'BackgroundImageComponent')
+                if (-not ($allowLicense -or $allowHost -or $allowMetadata -or $allowEngineName)) { throw "Sensitive match in $relative : $($m.Value)" }
             }
         }
     }

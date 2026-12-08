@@ -673,6 +673,8 @@ private:
         }
         bool plateFree(const trav::V3& c, double hx, double hy, double hz) const override { return q_->plateFree(c, hx, hy, hz); }
         bool barPoint(const trav::V3& P, const trav::V3& D, double md, trav::V3& anchor) const override { return q_->barPoint(P, D, md, anchor); }
+        // 08.12: без пересылки pipePoint уходил в заглушку базы (false) — в игре трубы всегда брались стержнем (test_pipe_grip)
+        bool pipePoint(const trav::V3& a, const trav::V3& b, double grabR, double r, trav::V3& anchor, trav::V3& n) const override { return q_->pipePoint(a, b, grabR, r, anchor, n); }
         trav::WallHit scanWall(const trav::Aabb& a, double cd) const override { return q_->scanWall(a, cd); }
         bool ladderAt(const trav::Aabb& a) const override { return q_->ladderAt(a); }
         const std::vector<trav::HookPoint>* hooks() const override { return *on_ ? h_ : q_->hooks(); }

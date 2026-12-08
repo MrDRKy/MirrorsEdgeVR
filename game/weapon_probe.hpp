@@ -15,8 +15,11 @@
 // факту выстрела), поза пальцев пистолета (core/weapon_hold.hpp; читает skel-hook через sHeldMask/sFing), смещение меша оружия относительно сокета
 // кисти из params_live `weapon.<Класс>.offX_cm|offY_cm|offZ_cm|pitch_deg|yaw_deg|roll_deg` (значения по умолчанию 0; hands.* не трогаются),
 // файл-запросы хоста weapon.give (выдать пистолет) и weapon.drop (бросить оружие: Pawn.DropWeapon).
+// Подбор оружия с пола (пока в руках ничего нет): свободная кисть у пикапа оружия + грип. Зона кисти, окно памяти и выбор ближайшего —
+// core/weapon_pickup.hpp; ключи params_live: weapon.pickupRadius (база зоны, uu, 0 — выкл.), weapon.pickup.wide|low|lag|memory|hold.
 #include <windows.h>
 #include "../core/throw_pending.hpp"
+#include "../core/weapon_pickup.hpp"
 #include "../core/weapon_slide.hpp"
 #include "scope_pub.hpp"
 #include <cstdint>
@@ -118,12 +121,15 @@ public:
     // hand[h][3]: мировая позиция кисти игрока (uu), h=0 левая, 1 правая; handOk — позиция известна
     // Состояние для skel-hook (тот же игровой поток): бит h — в руке h оружие; sFing — доля кулака по цепочкам пальцев
     static inline std::atomic<int> sHeldMask{0};
+    static inline std::atomic<bool> sLeftyDefault{false};   // 07.12 input.swapSticks (левша): оружие, взятое не рукой с пола (выдача/отбор), ведёт левая
     static inline std::atomic<unsigned> sDropSeq{0};   // +1 на каждый бросок оружия (DropNow): по нему туториал шлёт ETE_WeaponDropped
     static inline std::atomic<uint32_t> sWMesh{0};        // Mesh1p оружия в руке: DriveService::OnPose двигает кость затвора
     static inline std::atomic<int> sBoneSlide{-1}, sBoneFlash{-1}, sBoneRoot{-1}; static inline std::atomic<float> sSlideOff{0.f}; static inline std::atomic<bool> sSlideOn{true}; static inline std::atomic<float> sSlideTravel{3.2f};
     static inline std::atomic<int> sPickNear{0};          // биты рук рядом с пикапом оружия на полу: хват за поверхности подавлен (подбор приоритетнее клаймба)
-    float pickPawnLoc_[3] = {}, pickSpeed_ = 0.f; uint64_t pickPawnMs_ = 0;   // оценка скорости пешки для радиуса подбора
-    static inline std::atomic<float> sPickRadius{45.f};   // uu от кисти до пикапа
+    mevr::PickupSpeed pickSpeed_;                        // скорость пешки (uu/с) — из неё запас зоны подбора на отставание кисти
+    static inline std::atomic<float> sPickRadius{45.f};   // uu от центра оружия до кисти: база зоны подбора (по высоте как есть, по горизонтали × pickup.wide); 0 — выкл.
+    // core/weapon_pickup.hpp PickupTune: по горизонтали ×wide; в приседе и подкате ×low; запас на скорость = uu/с × lag (с); окно памяти, с; hold — зажатый заранее грип тоже берёт
+    static inline std::atomic<float> sPickupWide{1.5f}, sPickupLow{1.5f}, sPickupLag{0.12f}, sPickupMemory{0.2f}; static inline std::atomic<bool> sPickupHold{true};
     static inline std::atomic<float> sFing[5] = {};
     // Настройки оружия по классу (из params_live; выставляет DriveService::PollLiveParams).
     // sOffs — сдвиг/поворот КИСТИ вместе с оружием (дельта к калибровке руки: F,N,S см; pitch,yaw,roll °): пистолет лежит в руке как лежал, двигается рука целиком.
@@ -160,7 +166,7 @@ public:
     static void ResetParams() { mevr_game::WeaponShape::RestoreDefaults(); sOffs.clear(); sMeshOffs.clear(); sHandOffsetMask.clear();
         { mevr::WeaponOffset& h = sOffs["TdWeapon_Pistol_Colt1911"]; h.pos[0] = 0.5; h.pos[1] = 0.25; h.pos[2] = 1; h.rotDeg[0] = 16; h.rotDeg[1] = 8; h.rotDeg[2] = -4;   // кисть+пистолет: хват, принятый пользователем 27.10
           mevr::WeaponOffset& m = sMeshOffs["TdWeapon_Pistol_Colt1911"]; m.pos[0] = 0.75; m.pos[1] = -0.25; m.pos[2] = 0.25; m.rotDeg[1] = -3; }   // пистолет относительно кисти
-        sPickRadius = 45.f; sSlideOn = true; sSlideTravel = 3.2f; sIdxBase = 0.4f; sThrowScale = 1.f; sSpinScale = 0.5f; sIkOn = true; sIkOff[0] = 0.f; sIkOff[1] = -2.4f; sIkOff[2] = 1.6f; sIkA0 = 0.4f; sIkB0 = 0.45f; sIkTravel = 2.f; sIkTilt = 15.f; sDropOnRelease = true; sAimBarrel = true; sAutoFit = false; sBarrelAxis = -1; sFingerMode = 0; sIdxCurl = 0.35f; sThumbCurl = -0.05f; }
+        sPickRadius = 45.f; { const mevr::PickupTune d; sPickupWide = d.wide; sPickupLow = d.low; sPickupLag = d.lag; sPickupMemory = d.memory; sPickupHold = d.hold; } sSlideOn = true; sSlideTravel = 3.2f; sIdxBase = 0.4f; sThrowScale = 1.f; sSpinScale = 0.5f; sIkOn = true; sIkOff[0] = 0.f; sIkOff[1] = -2.4f; sIkOff[2] = 1.6f; sIkA0 = 0.4f; sIkB0 = 0.45f; sIkTravel = 2.f; sIkTilt = 15.f; sDropOnRelease = true; sAimBarrel = true; sAutoFit = false; sBarrelAxis = -1; sFingerMode = 0; sIdxCurl = 0.35f; sThumbCurl = -0.05f; }
     // Разбор строки «weapon.<Класс>.<имя> = значение» и общих «weapon.<имя>»: true, если строка наша
     static bool ParseParam(const std::string& line) {
         if (line.compare(0, 7, "weapon.") != 0) return false; const size_t eq = line.find('='); if (eq == std::string::npos) return true;
@@ -173,7 +179,8 @@ public:
         if (key == "dropOnRelease") { sDropOnRelease = v > 0.5; return true; } if (key == "aimBarrel") { sAimBarrel = v > 0.5; return true; }
         if (key == "indexIk.on") { sIkOn = v > 0.5; return true; } if (key == "indexIk.fwd") { sIkOff[0] = float(std::clamp(v, -6.0, 6.0)); return true; } if (key == "indexIk.palm") { sIkOff[1] = float(std::clamp(v, -6.0, 6.0)); return true; } if (key == "indexIk.side") { sIkOff[2] = float(std::clamp(v, -6.0, 6.0)); return true; }
         if (key == "indexIk.a0") { sIkA0 = float(std::clamp(v, 0.0, 1.0)); return true; } if (key == "indexIk.b0") { sIkB0 = float(std::clamp(v, 0.0, 1.0)); return true; } if (key == "indexIk.travel") { sIkTravel = float(std::clamp(v, 0.0, 4.0)); return true; } if (key == "indexIk.tilt") { sIkTilt = float(std::clamp(v, -60.0, 60.0)); return true; }
-        if (key == "slide.on") { sSlideOn = v > 0.5; return true; } if (key == "slide.travel") { sSlideTravel = float(std::clamp(v, 0.0, 10.0)); return true; } if (key == "pickupRadius") { sPickRadius = float(std::clamp(v, 0.0, 150.0)); return true; } if (key == "fingerMode") { sFingerMode = v > 0.5 ? 1 : 0; return true; } if (key == "indexBase") { sIdxBase = float(std::clamp(v, 0.0, 1.0)); return true; } if (key == "spinScale") { sSpinScale = float(std::clamp(v, 0.0, 2.0)); return true; } if (key == "throwScale") { sThrowScale = float(std::clamp(v, 0.0, 3.0)); return true; }
+        if (key == "slide.on") { sSlideOn = v > 0.5; return true; } if (key == "slide.travel") { sSlideTravel = float(std::clamp(v, 0.0, 10.0)); return true; } if (key == "pickupRadius") { sPickRadius = float(std::clamp(v, 0.0, 150.0)); return true; }
+        if (key == "pickup.wide") { sPickupWide = float(std::clamp(v, 1.0, 3.0)); return true; } if (key == "pickup.low") { sPickupLow = float(std::clamp(v, 1.0, 3.0)); return true; } if (key == "pickup.lag") { sPickupLag = float(std::clamp(v, 0.0, 0.3)); return true; } if (key == "pickup.memory") { sPickupMemory = float(std::clamp(v, 0.0, 1.0)); return true; } if (key == "pickup.hold") { sPickupHold = v > 0.5; return true; }if (key == "fingerMode") { sFingerMode = v > 0.5 ? 1 : 0; return true; } if (key == "indexBase") { sIdxBase = float(std::clamp(v, 0.0, 1.0)); return true; } if (key == "spinScale") { sSpinScale = float(std::clamp(v, 0.0, 2.0)); return true; } if (key == "throwScale") { sThrowScale = float(std::clamp(v, 0.0, 3.0)); return true; }
         if (key == "indexCurl") { sIdxCurl = float(std::clamp(v, 0.0, 1.0)); return true; } if (key == "thumbCurl") { sThumbCurl = float(std::clamp(v, -1.0, 1.0)); return true; }
         if (key == "autoFit") { sAutoFit = v > 0.5; return true; } if (key == "barrelAxis") { sBarrelAxis = int(std::clamp(std::lround(v), -1L, 5L)); return true; }
         const size_t dot = key.rfind('.'); if (dot == std::string::npos) return true;
@@ -201,9 +208,9 @@ public:
         if ((full ? fit2_.n : fit_.n) >= 45) { float r[3]; if (full) fit2_.Result(r); else fit_.Result(r); for (int k = 0; k < 3; ++k) sFitRot[k].store(r[k]); sFitState.store(2);
             MevrGameLog("[weapon] подгонка ствола%s под контроллер готова (%d замеров): поворот в осях кисти F=%.1f N=%.1f S=%.1f°", full ? " и крена" : "", full ? fit2_.n : fit_.n, r[0] * 57.2958f, r[1] * 57.2958f, r[2] * 57.2958f); }
     }
-    void Tick(EngineLink& eng, uint32_t pawn, const float (*hand)[3], const bool* handOk, const bool* trigger, const float* trigA, const float* gripA, double dt, unsigned busyHands = 0) {
+    void Tick(EngineLink& eng, uint32_t pawn, const float (*hand)[3], const bool* handOk, const bool* trigger, const float* trigA, const float* gripA, double dt, unsigned busyHands = 0, int stance = 0) {
         for (int h = 0; h < 2; ++h) { ok_[h] = handOk && handOk[h]; for (int k = 0; k < 3; ++k) hand_[h][k] = (hand && ok_[h]) ? hand[h][k] : 0.f; }
-        Frame(eng, pawn, trigger, trigA, gripA, dt, busyHands);
+        Frame(eng, pawn, trigger, trigA, gripA, dt, busyHands, stance);
         const DWORD nw = GetTickCount(); if (nw - lastPoll_ < 500u) return; lastPoll_ = nw;
         if (pawn) PublishWeapons(eng);
         { std::string ag; if (Ini("autogive", ag) && !ag.empty()) {
@@ -400,7 +407,7 @@ private:
     }
     void RestoreAim(EngineLink& eng, const int* saved) { StickyOn(eng); eng.WriteControllerRot(saved); if (camRot_) eng.mem().Write(camRot_, saved + 3, 12); if (camLoc_) eng.mem().Write(camLoc_, saved + 6, 12); camRot_ = camLoc_ = 0; }
     // Бросок без задержки: штатный DropWeapon играет «throwaway» и убирает оружие таймером на длину анимации (~0.7 с); сразу вызываем то, что делает таймер
-    bool DropNow(EngineLink& eng, uint32_t pawn) { sDropSeq.fetch_add(1); lastDropMs_ = GetTickCount64(); std::set<uint32_t> before = Pickups(eng); preDrop_ = before; lastDropCls_ = cls_; Res d = Call(eng, pawn, "DropWeapon", {}); Res r = Call(eng, pawn, "RemoveWeaponAfterDrop", {}); ThrowBoost(eng, before); return d.ok && r.ok; }
+    bool DropNow(EngineLink& eng, uint32_t pawn) { sDropSeq.fetch_add(1); lastDropMs_ = GetTickCount64(); pickup_.RequireRelease(3); std::set<uint32_t> before = Pickups(eng); preDrop_ = before; lastDropCls_ = cls_; Res d = Call(eng, pawn, "DropWeapon", {}); Res r = Call(eng, pawn, "RemoveWeaponAfterDrop", {}); ThrowBoost(eng, before); return d.ok && r.ok; }
     static std::set<uint32_t> Pickups(EngineLink& eng) { std::set<uint32_t> out; auto& rf = eng.refl();
         for (uint32_t i = 0; i < rf.NumObjects(); ++i) { const uint32_t p = rf.Obj(i); if (!p) continue; const uint32_t c = rf.ClassOf(p); if (!c) continue; if (rf.ObjName(c).rfind("TdPickup", 0) == 0 && rf.ObjName(p).rfind("Default__", 0) != 0) out.insert(p); }
         return out; }
@@ -458,19 +465,22 @@ private:
         if (res == mevr::ThrowPending::Found) { const float v[3] = {pend_.v[0], pend_.v[1], pend_.v[2]}, w[3] = {pend_.w[0], pend_.w[1], pend_.w[2]}; ApplyThrow(eng, best, v, w); }
         else if (res == mevr::ThrowPending::Expired) MevrGameLog("[weapon] бросок: пикап так и не появился за %llu мс — остался штатный бросок", (unsigned long long)pend_.timeoutMs);
     }
-    // Подбор оружия с пола: пустая рука рядом с пикапом оружия (InventoryClass — наследник TdWeapon) и грип -> выдача класса и удаление пикапа.
-    // Пока рука у такого пикапа, хват за поверхности подавлен (sPickNear читает DriveService), поэтому подбор приоритетнее клаймба.
-    void PickupFromFloor(EngineLink& eng, uint32_t pawn, unsigned pressed, unsigned busyHands, bool enabled) {
+    // Подбор оружия с пола: свободная кисть у пикапа оружия (InventoryClass — наследник TdWeapon) и грип -> выдача класса и удаление пикапа.
+    // Зона кисти (шире по горизонтали, больше в приседе/подкате и на скорости), окно памяти «грип нажат чуть раньше или позже, чем кисть прошла
+    // у оружия» и выбор ближайшего ствола — core/weapon_pickup.hpp. Пока рука у такого пикапа, хват за поверхности подавлен (sPickNear читает
+    // DriveService), поэтому подбор приоритетнее клаймба. stance: 0 стоя, 1 присед, 2 подкат.
+    void PickupFromFloor(EngineLink& eng, uint32_t pawn, unsigned pressed, unsigned busyHands, bool enabled, int stance, double dt) {
         auto& rf = eng.refl(); const uint64_t nw = GetTickCount64(); const float R0 = sPickRadius.load();
-        if (R0 <= 0.f || !enabled || !pawn) { sPickNear.store(0); return; }
-        // 30.11 (HMD): «оружие хватается, только когда почти встал» — поза кисти берётся из кадра XR с запаздыванием, на бегу (до 500 uu/с) расхождение с пикапом > радиуса 45 uu.
-        // Радиус растёт со скоростью пешки (оценка по смещению между вызовами), запаздывание ~0.12 с, не больше +60 uu.
-        float R = R0;
-        { float pl[3] = {}; if (eng.mem().Read(pawn + eng.locOffset(), pl, 12)) {
-            if (pickPawnMs_ && nw > pickPawnMs_ && nw - pickPawnMs_ < 400) { const float dx = pl[0] - pickPawnLoc_[0], dy = pl[1] - pickPawnLoc_[1], dz = pl[2] - pickPawnLoc_[2], sp = std::sqrt(dx * dx + dy * dy + dz * dz) / (float(nw - pickPawnMs_) * 0.001f); pickSpeed_ = pickSpeed_ * 0.7f + sp * 0.3f; }
-            else pickSpeed_ = 0.f;
-            for (int k = 0; k < 3; ++k) pickPawnLoc_[k] = pl[k]; pickPawnMs_ = nw; } }
-        R += std::min(60.f, pickSpeed_ * 0.12f);
+        if (R0 <= 0.f || !enabled || !pawn) { sPickNear.store(0); pickup_.Reset(); return; }
+        // 30.11 (HMD): «оружие хватается, только когда почти встал» — поза кисти берётся из кадра XR с запаздыванием, на бегу расхождение с пикапом
+        // больше радиуса. Запас зоны = скорость пешки (по смещению между вызовами) × weapon.pickup.lag. Прежде добавка была не больше 60 uu —
+        // хватало только до 500 uu/с, а подкат идёт 600..900 uu/с.
+        float pl[3] = {}; const float speed = pickSpeed_.Step(nw, eng.mem().Read(pawn + eng.locOffset(), pl, 12) ? pl : nullptr);
+        mevr::PickupTune tune; tune.wide = sPickupWide.load(); tune.low = sPickupLow.load(); tune.lag = sPickupLag.load(); tune.memory = sPickupMemory.load(); tune.hold = sPickupHold.load();
+        const mevr::PickupReach reach = mevr::PickupZone(R0, tune, stance != 0, speed), nearZone = mevr::PickupNearZone(R0, tune, stance != 0);
+        {   // диагностика действующей зоны (не чаще 2 раз в с и только когда она заметно изменилась) — сверка живых настроек по логу
+            if (nw - pickZoneT_ > 500u && std::fabs(reach.horiz - pickZoneH_) > 0.15f * pickZoneH_) { pickZoneT_ = nw; pickZoneH_ = reach.horiz;
+                MevrGameLog("[weapon] зона подбора: %.0f x %.0f uu (стойка %d: 0 стоя, 1 присед, 2 подкат; скорость %.0f uu/с, запас %.0f uu; память %.2f с, грип заранее %d)", reach.horiz, reach.vert, stance, speed, mevr::PickupZone(R0, tune, false, speed).horiz - mevr::PickupZone(R0, tune, false, 0.f).horiz, tune.memory, int(tune.hold)); } }
         if (PickupsStep(eng)) { pkScan_ = nw; pk_.clear(); const uint32_t base = rf.FindClass("TdWeapon");
             const auto& all = pkDone_; int nAll = 0;
             for (uint32_t p : all) { ++nAll; const uint32_t ic = Ptr(eng, p, "Pickup", "InventoryClass"), inst = Ptr(eng, p, "Pickup", "Inventory");
@@ -482,15 +492,23 @@ private:
                 if (pkLogged_.insert(p).second) { float l[3] = {}; eng.mem().Read(p + eng.locOffset(), l, 12);
                     MevrGameLog("[weapon] пикап %s класс %s InventoryClass=%s Inventory=%s оружейный=%d loc=(%.0f,%.0f,%.0f)", rf.ObjName(p).c_str(), rf.ClassName(p).c_str(), ic ? rf.ObjName(ic).c_str() : "-", inst ? rf.ClassName(inst).c_str() : "-", (int)(byCls || byInst || byDrop), l[0], l[1], l[2]); } }
             pkAll_ = nAll; }
-        int nearMask = 0; uint32_t bestP = 0; int bestH = -1; float bestD = 1e9f;
+        pkId_.clear(); pkLoc_.clear();
         for (uint32_t p : pk_) { if (!Alive(eng, p)) continue; float l[3]; if (!eng.mem().Read(p + eng.locOffset(), l, 12)) continue;
-            for (int h = 0; h < 2; ++h) { if (!ok_[h] || (busyHands & (1u << h))) continue; const float dx = l[0] - hand_[h][0], dy = l[1] - hand_[h][1], dz = l[2] - hand_[h][2], d = std::sqrt(dx * dx + dy * dy + dz * dz);
-                if (d < R * 1.5f) nearMask |= 1 << h; if ((pressed & (1u << h)) && d < R && d < bestD) { bestD = d; bestP = p; bestH = h; } } }
+            pkId_.push_back(p); pkLoc_.insert(pkLoc_.end(), l, l + 3); }
+        mevr::WeaponPickup::Hand hands[2];
+        for (int h = 0; h < 2; ++h) { mevr::WeaponPickup::Hand& hd = hands[h]; hd.ok = ok_[h]; hd.busy = (busyHands >> h) & 1u; hd.press = (pressed >> h) & 1u; hd.down = pickupEdges_.held[h];
+            hd.now = hand_[h]; hd.prev = pickPrevOk_[h] && nw - pickPrevMs_ < 100u ? pickPrev_[h] : nullptr;   // отрезок движения кисти — только между соседними кадрами
+            for (int k = 0; k < 3; ++k) pickPrev_[h][k] = hand_[h][k]; pickPrevOk_[h] = ok_[h]; }
+        pickPrevMs_ = nw;
+        unsigned nearMask = 0;
+        const mevr::WeaponPickup::Pick pick = pickup_.Step(hands, pkLoc_.empty() ? nullptr : pkLoc_.data(), (int)pkId_.size(), reach, nearZone, float(dt), tune, &nearMask);
         sPickNear.store(nearMask);
-        if (!bestP || nw - lastDropMs_ < 700u) return;
+        const bool justDropped = nw - lastDropMs_ < 700u;   // сразу после броска оружие не возвращается в руку
+        if (pick.hand < 0 || justDropped) { if (justDropped) pickup_.Reset(); return; }
+        const uint32_t bestP = pkId_[size_t(pick.weapon)]; const int bestH = pick.hand;
         uint32_t ic = Ptr(eng, bestP, "Pickup", "InventoryClass"); if (!ic) { const uint32_t inst = Ptr(eng, bestP, "Pickup", "Inventory"); if (inst) ic = rf.ClassOf(inst); }
         std::string cn = ic ? rf.ObjName(ic) : std::string(); if (cn.empty()) { auto it = dropCls_.find(bestP); if (it != dropCls_.end()) cn = it->second; }
-        MevrGameLog("[weapon] подбор с пола: %s рукой %d, расстояние %.0f uu", cn.empty() ? "(класс неизвестен — выпало у противника)" : cn.c_str(), bestH, bestD);
+        MevrGameLog("[weapon] подбор с пола: %s рукой %d, кисть в %.0f%% зоны (%.0f x %.0f uu), стойка %d, грип зажат %d", cn.empty() ? "(класс неизвестен — выпало у противника)" : cn.c_str(), bestH, pick.gap * 100.f, reach.horiz, reach.vert, stance, int(pickupEdges_.held[bestH]));
         // Сначала родной путь: сам пикап отдаёт предмет игроку (переносит тот же экземпляр оружия, с патронами). Если не вышло — выдаём новый экземпляр.
         Res g = Call(eng, bestP, "GiveTo", {{"Other", pawn, 4}}); uint32_t nw1 = Ptr(eng, pawn, "Pawn", "Weapon");
         MevrGameLog("[weapon] подбор: Pickup.GiveTo вызов=%d оружие в руке после=%08X", (int)g.ok, (unsigned)nw1);
@@ -508,10 +526,13 @@ private:
             const float far3[3] = {0.f, 0.f, -100000.f}; Call(eng, bestP, "SetLocation", {{"NewLocation", 0, 12, far3}}); }
         MevrGameLog("[weapon] подбор: пикап после действий %s", Alive(eng, bestP) ? "ещё есть (спрятан)" : "удалён");
         pk_.erase(std::remove(pk_.begin(), pk_.end(), bestP), pk_.end());
+        pickup_.Reset();
     }
     std::set<uint32_t> preDrop_; std::map<uint32_t, std::string> dropCls_; std::string lastDropCls_;
     std::set<uint32_t> pkLogged_; int pkAll_ = 0; uint64_t pkDiagT_ = 0;
     std::vector<uint32_t> pk_; uint64_t pkScan_ = 0, lastDropMs_ = 0; mevr::WeaponGripEdges pickupEdges_;
+    mevr::WeaponPickup pickup_; std::vector<uint32_t> pkId_; std::vector<float> pkLoc_;   // решение подбора; pkId_/pkLoc_ — живые пикапы оружия и их позиции (по 3 float) на текущий кадр
+    float pickPrev_[2][3] = {}; bool pickPrevOk_[2] = {false, false}; uint64_t pickPrevMs_ = 0, pickZoneT_ = 0; float pickZoneH_ = 0.f;   // кисть в прошлом кадре (отрезок движения) и диагностика зоны
     mevr::ThrowPending pend_; bool twoHandLogged_ = false;
     // 30.11: длинные стволы подгоняются всегда (ствол + крен по оружию): общая дельта пистолета Colt им не подходила — оружие сидело в руке под разным углом.
     bool IsLongGunCls() const { return cls_.find("AssaultRifle_") != std::string::npos || cls_.find("Machinegun_") != std::string::npos || cls_.find("Shotgun_") != std::string::npos || cls_.find("Sniper_") != std::string::npos || cls_.find("SMG_") != std::string::npos; }
@@ -519,8 +540,8 @@ private:
     void RestartFit() { fit_.Reset(); fit2_.Reset(); for (int k = 0; k < 3; ++k) sFitRot[k].store(0.f); warm_ = 0; fitStart_ = GetTickCount(); autoFitPrev_ = FitWanted(); sFitState.store(autoFitPrev_ ? 1 : 0); }
     void ClearHold() { for (int k = 0; k < 6; ++k) sHandDelta[k].store(0.f); for (int k = 0; k < 3; ++k) sFitRot[k].store(0.f); sFitState.store(0); gripSeen_ = false; lowT_ = 0; mevr_game::WeaponShape::Reset(); }
     // Каждый кадр игрового потока: состояние «оружие в руке», выстрел по триггеру, пальцы, смещение хвата, запросы меню.
-    // trigger[h]/trigA[h]: триггер (bool и аналог), gripA[h]: аналог грипа; dt — секунды кадра
-    void Frame(EngineLink& eng, uint32_t pawn, const bool* trigger, const float* trigA, const float* gripA, double dt, unsigned busyHands) {
+    // trigger[h]/trigA[h]: триггер (bool и аналог), gripA[h]: аналог грипа; dt — секунды кадра; stance — 0 стоя, 1 присед, 2 подкат (зона подбора с пола)
+    void Frame(EngineLink& eng, uint32_t pawn, const bool* trigger, const float* trigA, const float* gripA, double dt, unsigned busyHands, int stance) {
         PollThrow(eng);
         if (trackedPawn_ != pawn) { trackedPawn_ = pawn; pickupW_ = 0; heldW_ = 0; }
         auto& rf = eng.refl(); static int oWeap = -2; if (oWeap == -2) { const uint32_t c = rf.FindClass("Pawn"); oWeap = c ? rf.PropOffset(c, "Weapon") : -1; }
@@ -534,12 +555,12 @@ private:
         const unsigned pressed = pickupEdges_.Update(gripA, busyHands);
         if (oWeap >= 0 && pawn) rf.U32(pawn + oWeap, &w);
         if (!w || !Alive(eng, w)) {
-            PickupFromFloor(eng, pawn, pressed, busyHands, !menuOpen_);
+            PickupFromFloor(eng, pawn, pressed, busyHands, !menuOpen_, stance, dt);
             if (oWeap >= 0 && pawn) rf.U32(pawn + oWeap, &w);
-        } else sPickNear.store(0);
+        } else { sPickNear.store(0); pickup_.Reset(); }   // оружие в руках: решение подбора не копим, чтобы после броска оно не сработало от старого состояния
         if (!w || !Alive(eng, w)) { if (heldW_) MevrGameLog("[weapon] оружие снято/сброшено"); heldW_ = 0; sWMesh.store(0); sSlideOff.store(0.f); sHeldPtr.store(0); appliedKnown_ = false; sHeldMask.store(0); trig_.Reset(); fing_.Reset(); ClearHold(); laser_.Off("оружие убрано"); StopForcedZoom(eng, pawn); return; }
         if (w != heldW_) {
-            const int chosen = pickupW_ == w ? pickupHand_ : 1;
+            const int chosen = mevr::WeaponAcquireLeadHand(pickupW_ == w, pickupHand_, sLeftyDefault.load());
             const int attached = chosen == 0 ? AttachLeadHand(eng, pawn, w, chosen) : 1;
             if (attached < 0) { sHeldPtr.store(0); sHeldMask.store(0); return; }
             pickupW_ = 0;

@@ -71,6 +71,7 @@ host.haptic_amp = 100
 host.spec_every = 4
 host.cine_mode = 0
 host.cine_shade = 1
+host.cine_skip_s = 0.8
 host.cine_free_deg = 15
 host.cine_tau = 0.6
 host.cine_speed = 45

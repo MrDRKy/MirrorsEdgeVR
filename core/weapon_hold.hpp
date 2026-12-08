@@ -4,17 +4,27 @@
 #include <cmath>
 namespace mevr {
 inline constexpr int WeaponLeadHand(unsigned heldMask) { return (heldMask & 1u) ? 0 : 1; }
+// Ведущая рука нового оружия (решение 28.11 «выбор ведущей руки» + 07.12 левша): подобранное с пола ведёт рука, которая его
+// взяла (0 левая, 1 правая); выданное/отобранное без руки-подборщика — правая, у левши (input.swapSticks) — левая.
+inline constexpr int WeaponAcquireLeadHand(bool pickedByHand, int pickupHand, bool lefty) {
+    return pickedByHand && (pickupHand == 0 || pickupHand == 1) ? pickupHand : (lefty ? 0 : 1);
+}
 
 struct WeaponGripEdges {
     unsigned Update(const float* grip, unsigned busy) {
         unsigned pressed = 0;
         for (int hand = 0; hand < 2; ++hand) {
             const float current = grip ? grip[hand] : 0.f;
-            if (current > .6f && previous[hand] < .5f) pressed |= 1u << hand;
+            // Гистерезис по состоянию, а не по сырому значению прошлого кадра: плавный захват, прошедший полосу 0.5..0.6 между кадрами,
+            // тоже даёт одно нажатие (прежнее условие «было < 0.5, стало > 0.6» такой захват теряло — грип сжат, а подбора нет).
+            const bool down = held[hand] ? current > .5f : current > .6f;
+            if (down && !held[hand]) pressed |= 1u << hand;
+            held[hand] = down;
             previous[hand] = current;
         }
         return pressed & ~busy;
     }
+    bool held[2] = {false, false};   // грип зажат (порог 0.6, отпускание ниже 0.5) независимо от занятости руки
     float previous[2] = {};
 };
 

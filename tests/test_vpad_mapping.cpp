@@ -17,8 +17,8 @@ TEST(vpad_axes_deadzone_and_action_mapping_use_core) {
     auto o=bridge.Update(v,mevr::ReadStatus::Ok,0.02f); CHECK_NEAR(o.report.ly,16384,1); CHECK(o.report.lx==0);
     v.stick[0]=1; v.stick[1]=0; v.buttons=mevr::btn::A|mevr::btn::B|mevr::btn::X|mevr::btn::Y;
     o=bridge.Update(v,mevr::ReadStatus::Ok,0.02f); CHECK(o.report.lx==32767); CHECK(o.report.ly==0);
-    CHECK(o.report.buttons==(mevr::xbox::LB|mevr::xbox::A|mevr::xbox::Start)); CHECK(o.report.lt==255);   // ME: прыжок=LB, присед/подкат=LT
-    CHECK(o.actions.pressed==(mevr::act::Jump|mevr::act::Slide|mevr::act::Interact|mevr::act::Menu));
+    CHECK(o.report.buttons==(mevr::xbox::LB|mevr::xbox::Start)); CHECK(o.report.lt==255);   // ME: прыжок=LB, присед/подкат=LT; X не жмёт A (07.12)
+    CHECK(o.actions.pressed==(mevr::act::Jump|mevr::act::Slide|mevr::act::Menu));
     CHECK(o.delivered);
 }
 TEST(vpad_triggers_and_negative_axis) {
@@ -73,6 +73,10 @@ TEST(vpad_public_parameters_remain_finite_and_pack_in_range) {
         CHECK(std::isfinite(o.actions.turn_rad)); CHECK(o.actions.held&mevr::act::Reload);
         CHECK(o.report.rt==255);
     }
+}
+TEST(vpad_left_x_sends_no_use) {   // 07.12, пользователь: «Убирай» Use с левой X — X только задачи
+    FakeReportSink sink; mevr::VPadBridge bridge(sink); auto v=Live(); v.buttons=mevr::btn::X;
+    auto o=bridge.Update(v,mevr::ReadStatus::Ok,0.02f); CHECK(o.report.buttons==0); CHECK(o.actions.held==0);
 }
 TEST(vpad_physical_a_is_slowmo_not_jump) {
     FakeReportSink sink; mevr::VPadBridge bridge(sink); auto v=Live(); v.stick[1]=1; v.buttons=mevr::btn::PhysA;

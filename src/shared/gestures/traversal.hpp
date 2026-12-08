@@ -36,6 +36,16 @@ struct HookPoint { V3 pos; double priority = 1.0; double range = 0.0; };   // п
 struct World { std::vector<Box> boxes; std::vector<HookPoint> hooks; };            // пол — плоскость y=0 (неявно), за пол не хватаются
 
 struct Aabb { double lo[3], hi[3]; };
+// 07.12 (пользователь: «авто-перекат или отключение переката»), ключ меню roll.mode -> Params::rollMode.
+// 0 — штатно: кувырок по приседу/жесту на высокой посадке; 1 — авто: всегда, когда штатно был бы нужен кувырок (высота
+// падения в [rollMinFall, rollMaxFall], капсула помещается); 2 — выкл.: кувырка нет никогда, урон — по прежним правилам приседа.
+inline int rollModeOf(double v) { const int m = (int)std::lround(v); return m == 1 || m == 2 ? m : 0; }
+inline bool rollModeWants(double mode, bool gesture) { const int m = rollModeOf(mode); return m == 1 ? true : m == 2 ? false : gesture; }
+// Авто-кувырок начинается на тике ПОСЛЕ посадки, а урон игра считает на тике посадки: в авто-режиме посадка с высоты
+// кувырка уже мягкая (как присед перед касанием), пока не кончилось окно кувырка.
+inline bool rollModeAutoSoft(double mode, double sinceLand, double fallM, double rollMinFall, double rollWindow) {
+  return rollModeOf(mode) == 1 && sinceLand >= 0 && sinceLand <= rollWindow && fallM >= rollMinFall;
+}
 inline bool overlapsBar(const Aabb& a, const Box& b) {
   return b.bar && a.hi[0] > b.min.x && a.lo[0] < b.max.x &&
     a.hi[1] > b.min.y && a.lo[1] < b.max.y && a.hi[2] > b.min.z && a.lo[2] < b.max.z;
@@ -57,6 +67,8 @@ class WorldQuery {
   virtual bool allowsSlopeSlide(const V3&, const V3&, const V3&, const V3&) const { return true; }
   virtual bool plateFree(const V3& c, double hx, double hy, double hz) const = 0;
   virtual bool barPoint(const V3& P, const V3& D, double maxDist, V3& anchor) const = 0;
+  // вертикальные трубы (ME TdLadderVolume тип 1): путь кисти a→b в цилиндре grabR вокруг оси; anchor — точка на поверхности радиуса r, n — нормаль поверхности в ней
+  virtual bool pipePoint(const V3&, const V3&, double /*grabR*/, double /*r*/, V3& /*anchor*/, V3& /*n*/) const { return false; }
   virtual WallHit scanWall(const Aabb& a, double contactDist) const = 0;
   virtual bool ladderAt(const Aabb&) const { return false; } // только подтверждённая разметка лестниц
   virtual const std::vector<HookPoint>* hooks() const { return nullptr; }
@@ -273,6 +285,7 @@ struct Events {  // события последнего step() — для хап
   bool crouchBegan = false;   // присед на земле начат (физический присед/кнопка)
   bool jumped = false, landed = false, tuckBegan = false, tuckEnded = false, released = false;
   bool grabbed[2] = {false, false};
+  bool gripMagnet[2] = {false, false};   // хват взят магнитом (gripMagnetR), а не обычным поиском
   bool gripMissed[2] = {false, false};   // хват сжат, но опоры не нашли (причина — gripMissWhy/N/P; не чаще раза в 0.4 с на руку)
   bool dashed = false, dashEnded = false, slideBegan = false, slideEnded = false, wallJumped = false, wallKicked = false, hangJumped = false, diveBegan = false, heroLanded = false, glideBegan = false, glideEnded = false, hookCaptured = false, hookRopeBegan = false, hookEnded = false, hookPulled = false, wallRunBegan = false, wallRunEnded = false, bounced = false;
   double landSpeed = 0;  // м/с вниз при посадке
@@ -310,7 +323,7 @@ class Traversal {
   bool slidingNow() const { return mode_ == Mode::Slide && !rolling_; }
   bool slopeSlidingNow() const { return slidingNow() && slopeSliding_; }
   double landKeep() const { return landKeepT_; }   // >0 — после посадки с хука: локомотив не разворачивает скорость стиком (инерция качания)
-  bool softLanding() const { return time_ - softT_ <= p_.softWindow || mode_ == Mode::Slide || prevCrouch_; }   // присед/подкат на посадке: урон от падения гасится (в ME — перекат)
+  bool softLanding() const { return time_ - softT_ <= p_.softWindow || mode_ == Mode::Slide || prevCrouch_ || rollModeAutoSoft(p_.rollMode, time_ - lastLandT_, lastFallH_, rollMinFallNow(), p_.rollWindow); }   // присед/подкат на посадке: урон от падения гасится (в ME — перекат)
   const char* springProf() const { return springProf_; }
   void springEdges(double* e1, double* e2) const { *e1 = springE_[0]; *e2 = springE_[1]; }
   void bounceDbg(double* since, double* seenAge, bool* used) const { *since = sinceGround_; *seenAge = time_ - bounceSeenT_; *used = bounceUsed_; }
@@ -346,7 +359,11 @@ class Traversal {
     v.inside = !fits(body.x, body.c, body.z, body.hh, body.r);
     v.fitsStandR = fits(body.x, (body.c - body.hh) + p_.standHH, body.z, p_.standHH, p_.standR);
     return v; }
-  bool crouchHeld() const { return crouchHeld_; }   // вход приседа этого тика (для лога «присед на земле»)
+  bool crouchHeld() const { return crouchHeld_; }
+  int ventDucks() const { return ventDucks_; }   // 08.12 (3): сколько раз капсула пригнулась под низкий край (moveH)
+  bool airFromVent() const { return airFromVent_; }
+  // 08.12 (3): порог высоты для кувырка — после схода с края из-под низкого потолка (выпадение из вентиляции) ниже, ventRollMinFall
+  double rollMinFallNow() const { return airFromVent_ ? std::min(p_.rollMinFall, p_.ventRollMinFall) : p_.rollMinFall; }   // вход приседа этого тика (для лога «присед на земле»)
   double headGap() const { return std::fabs(q()->sweepAxis(aabb(), 1, 2.0)); }   // свободно над капсулой, м (до 2); sweep и fits в вентиляции расходились (лог 01.11: «места 0.62 м», а «стоя помещается»), поэтому место считаем по нему
   bool roomToStand() const { return 2.0 * body.hh + headGap() >= 2.0 * p_.standHH - 0.03; }   // полный рост помещается под потолком над этой капсулой (по sweep вверх)
   bool standFitsNow() const { return fits(body.x, (body.c - body.hh) + p_.standHH, body.z, p_.standHH, p_.standR); }   // стоячая капсула помещается на этом месте (по fits) — авторитет по потолку, когда sweep/fits расходятся (лог 01.11, T-92B1766B)
@@ -374,7 +391,7 @@ class Traversal {
   double airLock() const { return airLock_; }   // >0 — воздушное управление заблокировано (после дэша/wall-jump)
   bool holding(int i) const { return grab_[i]; }
   V3 handWorldOf(const Hand& h) const { return handWorld(h); }
-  enum GripKind { GripNone = 0, GripPlane, GripEdge, GripBar };
+  enum GripKind { GripNone = 0, GripPlane, GripEdge, GripBar, GripPipe };   // GripPipe — вертикальная труба (нормаль хвата = нормаль поверхности трубы в точке)
   // Форма кромки (только для GripEdge): тонкий верх (забор, перила) против толстой кромки/угла уступа. Определяется один раз при поиске хвата (classifyEdge).
   enum EdgeShape { ShapeUnknown = 0, ShapeFence, ShapeCorner };
   struct EdgeInfo { int shape = ShapeUnknown; double thick = -1; int sides = 0; };   // thick — толщина верха вдоль нормали, м (−1 — не измерена/старт луча внутри); sides: бит0/бит1 — кромка продолжается вбок на +t/−t (для лога)
@@ -518,6 +535,7 @@ class Traversal {
   double gripMissT_[2] = {-1e9, -1e9}; int gripMissWhy_[2] = {0, 0}; V3 gripMissN_[2] = {}, gripMissP_[2] = {}, gripMissHand_[2] = {};
   bool crouchHeld_ = false;
   double crouchDownT_ = -1e9;   // время последнего приседа на земле: 0.25 с держим присед при дребезге входа (лог 02.11: присед/стойка каждый тик в углу вентиляции)
+  double underCeilT_ = -1e9; bool airFromVent_ = false; int ventDucks_ = 0;
   double crouchAirT_ = -1e9, rollSpinT_ = -1; bool rolling_ = false, rollWanted_ = false, crouchThisAir_ = false; double lastLandT_ = -1e9, lastLandSpeed_ = 0, lastFallH_ = 0, airPeak_ = 0;
   double slideAirT_ = 0; bool slideAir_ = false, slopeSliding_ = false;
   double slideT_ = 0, slideCd_ = 0, slideSpeed_ = 0, slideDirX_ = 0, slideDirZ_ = 0, slideHeadY0_ = 0;
@@ -624,6 +642,20 @@ class Traversal {
       body = keep;
     }
     if (cornerSlip(axis, delta)) return false;
+    // 08.12 (3), лог 13:10 163-176 с: у входа в вентиляцию сжатая капсула выросла (unfold) до потолка входа и в лаз ниже уже не
+    // проходила — стик 1.0, скорость 0. Пригибаемся при неподвижных ногах до высоты приседа и пробуем ход снова; дальше unfold
+    // сам растит капсулу под потолком лаза. Только сжатая (Tuck) капсула на земле: стоячий игрок без приседа в лаз не «ныряет».
+    if (prof_ == Tuck && body.hh > p_.crouchHH + 1e-6) {
+      const double feet = body.c - body.hh, oldBase = baseY();
+      for (double h = body.hh - 0.05; h > p_.crouchHH - 0.05 + 1e-9; h -= 0.05) {
+        const double hh = std::max(h, p_.crouchHH);
+        const Body keep = body; const double keepOff = cOff_;
+        body.hh = hh; body.c = feet + hh; cOff_ = hh;
+        bool b2; const double d2 = sweep(axis, delta, b2);
+        if (!b2 && std::fabs(d2) > 1e-6) { if (axis == 0) body.x += d2; else body.z += d2; cam_.y += oldBase - baseY(); ++ventDucks_; return false; }
+        body = keep; cOff_ = keepOff;
+      }
+    }
     if (axis == 0) body.x += d; else body.z += d;
     return true;
   }
@@ -799,6 +831,7 @@ private:
       }
     }
     const bool wasGroundedTick = body.grounded;
+    if (wasGroundedTick && prof_ == Tuck && !body.climbing && !roomToStand()) underCeilT_ = time_;   // 08.12 (3): сжаты под низким потолком (вентиляция)
     bool snapped = false;
     body.vy -= p_.gravity * (kickClingT_ > 0 ? p_.wallKickClingGrav : 1.0) * (lowGravT_ > 0 ? p_.hangJumpLowGravMul : 1.0) * dt;
     if (hookState_ == HookState::Rope) ropeStep(dt);
@@ -828,6 +861,7 @@ private:
         if (startSlopeSlide(body.c - body.hh, events.landSpeed)) { freeExit_ = 1; return; }
       }
     } else body.grounded = false;
+    if (wasGroundedTick && !body.grounded) airFromVent_ = time_ - underCeilT_ <= 0.5;   // сошли с края прямо из-под низкого потолка
     if (hookState_ == HookState::Rope && p_.hookPosClamp) ropeClamp();
     if (!body.grounded) scanWall();
     if (!body.grounded) markBounce();
@@ -1268,11 +1302,11 @@ private:
     const double sp = std::sqrt(body.vx * body.vx + body.vz * body.vz);
     // Падение (высота >= rollMinFall) + присед в любой момент падения или сразу после посадки = кувырок (ME SkillRoll), подката при падении нет;
     // подкат — только когда не падаем. Скорость не важна: даже отвесное падение даёт кувырок на месте.
-    const bool highLanding = time_ - lastLandT_ <= std::max(p_.rollWindow, p_.slideLandBuffer) && lastFallH_ >= p_.rollMinFall;
-    const bool rollRequested = highLanding && (rollWanted_ || (in.crouch && !prevCrouch_) || headVelY() < p_.slideDuckVel);
+    const bool highLanding = time_ - lastLandT_ <= std::max(p_.rollWindow, p_.slideLandBuffer) && lastFallH_ >= rollMinFallNow();
+    const bool rollRequested = highLanding && rollModeWants(p_.rollMode, rollWanted_ || (in.crouch && !prevCrouch_) || headVelY() < p_.slideDuckVel);   // 07.12 roll.mode: авто/выкл.
     if (!rollRequested && sp > 0.25 && startSlopeSlide(body.c - body.hh, 0)) return;
     if (highLanding) {   // после падения обычного подката нет и за окном кувырка, пока держится буфер приседа
-      if (p_.rollMaxFall > 0 && lastFallH_ > std::max(p_.rollMaxFall, p_.rollMinFall)) return; // слишком высокое падение не превращать в обычный подкат
+      if (p_.rollMaxFall > 0 && lastFallH_ > std::max(p_.rollMaxFall, rollMinFallNow())) return; // слишком высокое падение не превращать в обычный подкат
       if (time_ - lastLandT_ > p_.rollWindow) return;   // окно кувырка кончилось
       if (!rollRequested) return;
       // Обычный присед мог сжать капсулу в самом тике посадки. Для кувырка
@@ -1868,12 +1902,13 @@ private:
   bool gripPrev_[2] = {false, false}; double gripDownT_[2] = {0, 0};   // окно поиска опоры после нажатия грипа (gripSearchWindow, HMD 26.11)
   mutable double gripR_ = 0; mutable bool gripEscape_ = false;   // лестница радиуса и escape-проход (22.11, T-7B254A29); 0/выкл — прежнее поведение
   void noteWhy(int w) const { if (w > gripWhy_) gripWhy_ = w; }
+  mutable bool gripNoBar_ = false;   // магнит хвата: стержни (лестницы/трубы) не ищет — их берёт обычный поиск
   bool tryGrip(const V3& P, const V3& dir, double sweepLen, V3& anchor) const {
     const double dl = len(dir);
     if (!(dl > 1e-9)) return false;
     const V3 D{dir.x / dl, dir.y / dl, dir.z / dl};
     gi_ = EdgeInfo{};
-    if (q()->barPoint(P, D, p_.barMaxDist, anchor)) { gk_ = GripBar; gn_ = V3{}; gn3_ = V3{}; return true; }   // 1) стержни (лестницы): точка стержня на луче руки
+    if (!gripNoBar_ && q()->barPoint(P, D, p_.barMaxDist, anchor)) { gk_ = GripBar; gn_ = V3{}; gn3_ = V3{}; return true; }   // 1) стержни (лестницы): точка стержня на луче руки
     Hit hit;   // 2) край/площадка
     V3 sA{P.x - D.x * p_.gripBack, P.y - D.y * p_.gripBack, P.z - D.z * p_.gripBack};
     const V3 sB{P.x + D.x * (p_.gripAhead + sweepLen), P.y + D.y * (p_.gripAhead + sweepLen), P.z + D.z * (p_.gripAhead + sweepLen)};
@@ -1936,8 +1971,23 @@ private:
     noteWhy(7);
     return false;
   }
+  // Трубы: цилиндр вокруг оси по пути кисти, ориентация ладони не нужна. Кромка (GripEdge) важнее трубы: у верха трубы кромка крыши ближе
+  // захвата трубы, и принятое подтягивание на уступ должно остаться (ревью 07.12). Стержень/плоскость/промах рядом с трубой — труба.
   bool findGrip(int hand, const Hand& h, const V3& w, V3& anchor) const {
     if (!hasWorld()) return false;
+    V3 pa, pn; bool pipe = false;
+    if (p_.pipeGrabR > 0) { const V3 pp = hasPrev_[hand] ? prevW_[hand] : w; pipe = q()->pipePoint(pp, w, p_.pipeGrabR, p_.pipeRadius, pa, pn); }
+    const bool ok = findGripBase(hand, h, w, anchor);
+    // 07.12 днём (лог 18:56: 10 хватов трубы — все стержнем, 0 трубой): та же труба лежит в мире и плитой стержня шириной ~0.74 м,
+    // кисть у края плиты дальше pipeGrabR от оси — стержень. Стержень рядом с трубой = труба (захват по положению кисти, радиус шире).
+    if (!pipe && ok && gk_ == GripBar && p_.pipeGrabR > 0) pipe = q()->pipePoint(w, w, std::max(p_.pipeGrabR, 0.45), p_.pipeRadius, pa, pn) || q()->pipePoint(anchor, anchor, std::max(p_.pipeGrabR, 0.45), p_.pipeRadius, pa, pn);   // 08.12: кисть выше трубы — по точке стержня (она внутри высоты трубы)
+    // 07.12 (лог плейтеста: у трубы все хваты были кромкой, поза трубы не включалась): кромка побеждает трубу, только если над ней
+    // свободно (крыша, на которую вылезают). Крепления и углы коллизии самой трубы сверху закрыты продолжением трубы — там побеждает труба.
+    const bool edgeWins = ok && gk_ == GripEdge && q()->plateFree(V3{anchor.x - gn_.x * 0.15, anchor.y + 0.25, anchor.z - gn_.z * 0.15}, 0.08, 0.12, 0.08);
+    if (pipe && !edgeWins) { anchor = pa; gk_ = GripPipe; gn_ = pn; gn3_ = pn; gi_ = EdgeInfo{}; gripWhy_ = 0; return true; }
+    return ok;
+  }
+  bool findGripBase(int hand, const Hand& h, const V3& w, V3& anchor) const {
     gripWhy_ = 0; gripHitN_ = V3{}; gripHitP_ = V3{};
     V3 d = h.dir;
     if (len(d) < 0.5) d = {w.x - body.x, w.y - (baseY() + head_.y), w.z - body.z};   // нет ориентации ладони — направление «голова→рука»
@@ -1963,6 +2013,72 @@ private:
     for (int i = 1; i <= steps && !esc; ++i) esc = tryGrip(lerp3(pv, w, double(i) / steps), d, sweepLen, anchor);
     gripEscape_ = false; gripR_ = 0;
     return esc;
+  }
+  // ---- магнит хвата (07.12, «часто не могут схватить забор или пролетают мимо»): только при сжатом грипе, когда обычный поиск и память не нашли опору.
+  // Кромка (стена + верх) ищется в пределах gripMagnetR от отрезка пути кисти за кадр: 1) свип по направлению движения кисти (кисть влетела в грань,
+  // а ладонь смотрела в сторону); 2) горизонтально от головы к кисти; 3) сверху вниз над кистью, впереди и позади неё по линии голова→кисть (кисть прошла над тонким верхом забора).
+  // Только кромки (GripEdge): плоскость/пол магнит не берёт. Пока кисть ещё приближается к найденной кромке (ближайшая точка пути — конец отрезка),
+  // хват откладывается до следующего кадра: обычный поиск возьмёт ближе, без рывка тела (откат 26.11 «телепорт при хвате»).
+  static V3 segClosest(const V3& a, const V3& b, const V3& p, double& t) {
+    const V3 d{b.x - a.x, b.y - a.y, b.z - a.z};
+    const double dd = d.x * d.x + d.y * d.y + d.z * d.z;
+    t = dd > 1e-12 ? std::clamp(((p.x - a.x) * d.x + (p.y - a.y) * d.y + (p.z - a.z) * d.z) / dd, 0.0, 1.0) : 1.0;
+    return {a.x + d.x * t, a.y + d.y * t, a.z + d.z * t};
+  }
+  // верх под точкой: сфера радиуса R/2 опускается сверху (широкая — тонкий верх забора в 2–3 см не проскакивает между пробами), затем ближняя к игроку
+  // грань под верхом — кромка. Старт сферы внутри геометрии — пропуск (трасса ME в этом случае даёт «попадание» в точке старта).
+  bool magnetTop(const V3& P, const V3& Dh, double off, double R, V3& anchor) const {
+    const double rs = 0.5 * R;
+    const V3 A{P.x + Dh.x * off, P.y + 0.05, P.z + Dh.z * off};
+    if (!q()->fits(Aabb{{A.x - rs, A.y - rs, A.z - rs}, {A.x + rs, A.y + rs, A.z + rs}})) return false;
+    Hit h;
+    if (!sphereSweep(A, {A.x, P.y - R, A.z}, rs, h) || h.noClimb || h.n.y < p_.slopeCos) return false;
+    const double y = h.p.y - std::max(0.01, p_.wallDrop), back = std::fabs(off) + R;
+    V3 Wp, Wn;
+    if (!rayFirst({h.p.x - Dh.x * back, y, h.p.z - Dh.z * back}, {h.p.x + Dh.x * 0.02, y, h.p.z + Dh.z * 0.02}, Wp, Wn)) return false;
+    if (std::fabs(Wn.y) > 0.5 || Wn.x * Dh.x + Wn.z * Dh.z > -0.5) return false;   // грань стоит вертикально и смотрит на игрока
+    anchor = {Wp.x, h.p.y, Wp.z};
+    const bool ax = std::fabs(Wn.x) > 0.5;
+    if (!plateFree({anchor.x, anchor.y + 0.01, anchor.z}, ax ? 0.05 : 0.03, 0.001, ax ? 0.03 : 0.05)) return false;
+    const double wl = std::sqrt(Wn.x * Wn.x + Wn.z * Wn.z);
+    gk_ = GripEdge; gn_ = V3{Wn.x / wl, 0, Wn.z / wl}; { const double nl = len(Wn); gn3_ = V3{Wn.x / nl, Wn.y / nl, Wn.z / nl}; }
+    gi_ = classifyEdge(anchor, gn_, anchor.y);
+    return true;
+  }
+  mutable bool magnetWait_ = false;   // последний вызов нашёл кромку, но кисть к ней ещё приближается (для теста/лога)
+  bool magnetGrip(int hand, const Hand& h, const V3& w, V3& anchor) const {
+    magnetWait_ = false;
+    const double R = p_.gripMagnetR;
+    if (!(R > 0) || !hasWorld()) return false;
+    const V3 pv = hasPrev_[hand] ? prevW_[hand] : w;
+    const V3 mv{w.x - pv.x, w.y - pv.y, w.z - pv.z};
+    const double ml = len(mv);
+    const V3 eye{body.x, baseY() + head_.y, body.z};
+    double hx = w.x - eye.x, hz = w.z - eye.z, hl = std::sqrt(hx * hx + hz * hz);
+    if (hl < 0.05) { hx = h.dir.x; hz = h.dir.z; hl = std::sqrt(hx * hx + hz * hz); }
+    const V3 Dh = hl > 1e-6 ? V3{hx / hl, 0, hz / hl} : V3{0, 0, 0};
+    const int steps = std::max(1, (int)std::ceil(ml / p_.substep));
+    const int saveWhy = gripWhy_; const V3 saveN = gripHitN_, saveP = gripHitP_;
+    gripNoBar_ = true;
+    bool got = false;
+    auto accept = [&](const V3& a) {   // кромка в пределах R от пути кисти и только кромка
+      if (gk_ != GripEdge) return false;
+      double t; const V3 c = segClosest(pv, w, a, t);
+      if (len({a.x - c.x, a.y - c.y, a.z - c.z}) > R + 1e-9) return false;
+      if (ml > 0.003 && t >= 1.0 - 1e-9 && len({a.x - w.x, a.y - w.y, a.z - w.z}) < len({a.x - pv.x, a.y - pv.y, a.z - pv.z}) - 1e-6) { magnetWait_ = true; return false; }
+      return true;
+    };
+    V3 a;
+    if (ml > 1e-3 && tryGrip(pv, mv, ml, a) && accept(a)) { anchor = a; got = true; }
+    for (int i = 1; i <= steps && !got; ++i) {
+      const V3 P = lerp3(pv, w, double(i) / steps);
+      if (hl > 1e-6 && tryGrip(P, Dh, std::max(0.0, R - p_.gripAhead), a) && accept(a)) { anchor = a; got = true; break; }
+      if (hl > 1e-6) for (double off : {0.0, 0.5 * R, -0.5 * R})
+        if (magnetTop(P, Dh, off, R, a) && accept(a)) { anchor = a; got = true; break; }
+    }
+    gripNoBar_ = false;
+    gripWhy_ = saveWhy; gripHitN_ = saveN; gripHitP_ = saveP;   // причина промаха — от обычного поиска
+    return got;
   }
   V3 handWorld(const Hand& h) const { return {body.x + (h.pos.x - head_.x), baseY() + h.pos.y, body.z + (h.pos.z - head_.z)}; }
 
@@ -1995,6 +2111,8 @@ private:
       bool got = findGrip(i, h, w, a);
       GripKind gk = gk_; V3 gn = gn_, gn3 = gn3_; EdgeInfo gi = gi_;
       if (!got && time_ - memT_[i] <= p_.gripMemory && len({w.x - memA_[i].x, w.y - memA_[i].y, w.z - memA_[i].z}) <= p_.gripMemoryDist) { a = memA_[i]; got = true; gk = memK_[i]; gn = memN_[i]; gn3 = memN3_[i]; gi = memI_[i]; }   // поймали кромку чуть раньше, чем сжали кулак — хват засчитывается
+      if (!got && magnetGrip(i, h, w, a)) { got = true; gk = gk_; gn = gn_; gn3 = gn3_; gi = gi_; events.gripMagnet[i] = true; }   // магнит: кромка в пределах gripMagnetR от пути кисти
+      if (!got && magnetWait_) continue;   // кисть ещё летит к кромке — не промах, ждём следующего кадра
       if (!got && time_ - gripMissT_[i] > 0.4) { gripMissT_[i] = time_; events.gripMissed[i] = true; gripMissWhy_[i] = gripWhy_; gripMissN_[i] = gripHitN_; gripMissP_[i] = gripHitP_; gripMissHand_[i] = w; }
       if (got) {
         grab_[i] = true; anchor_[i] = a; kind_[i] = gk; nrm_[i] = gn; nrm3_[i] = gn3; info_[i] = gi;

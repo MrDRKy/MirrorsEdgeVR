@@ -123,6 +123,25 @@ TEST(ue3_reflect_finds_class_property_offset_and_live_instance) {
     CHECK(r.ReadBytes(hero + 0xE8, &f, 4));
     CHECK_NEAR(f, 12.5f, 1e-6);
 }
+// 07.12 лаги: поиск поля по имени запоминается; кэш не должен отдавать устаревшее (поле переименовано/класс сменился/подгрузились объекты)
+TEST(ue3_reflect_member_memo_revalidates) {
+    World w; auto& L = w.L;
+    w.Name(1, "Class"); w.Name(2, "Actor"); w.Name(3, "Pawn"); w.Name(4, "Location"); w.Name(5, "VectorProperty"); w.Name(8, "Velocity"); w.Name(9, "Other");
+    const uint32_t clsClass = w.Obj(1, 1, 0, 0); w.h.W32(clsClass + L.o_class, clsClass);
+    const uint32_t actor = w.Obj(2, 2, clsClass, 0), pawn = w.Obj(3, 3, clsClass, 0), vecProp = w.Obj(5, 5, clsClass, 0);
+    const uint32_t prop = w.Obj(4, 4, vecProp, actor); w.h.W32(prop + L.p_offset, 0xE8);
+    w.h.W32(actor + L.s_children, prop); w.h.W32(pawn + L.s_super, actor); w.Publish();
+    mevr::ue3::Reflect<Heap> r(w.h, L); CHECK(r.Init());
+    CHECK(r.PropOffset(pawn, "Location") == 0xE8);
+    w.h.W32(prop + L.p_offset, 0xF0); CHECK(r.PropOffset(pawn, "Location") == 0xF0);   // смещение перечитывается
+    w.h.W32(prop + L.o_name, 9); CHECK(r.PropOffset(pawn, "Location") == -1);           // поле переименовано -> кэш сброшен
+    CHECK(r.PropOffset(pawn, "Velocity") == -1);
+    const uint32_t prop2 = w.Obj(6, 8, vecProp, actor); w.h.W32(prop2 + L.p_offset, 0x100); w.h.W32(prop + L.f_next, prop2);
+    w.objs.push_back(0); w.Publish(); CHECK(r.Refresh());                                                     // объекты подгрузились -> промах перепроверяется
+    CHECK(r.PropOffset(pawn, "Velocity") == 0x100);
+    w.h.W32(pawn + L.o_name, 9); CHECK(r.PropOffset(pawn, "Velocity") == 0x100);          // класс на том же адресе с другим FName -> пересчёт
+    uint32_t a = 0, m = 0; CHECK(!r.BoolLoc(0x50000, pawn, "Velocity", &a, &m));          // не bool
+}
 TEST(ue3_reflect_rejects_garbage_memory) {
     Heap h;
     mevr::ue3::Layout L;

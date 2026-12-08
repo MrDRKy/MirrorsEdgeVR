@@ -128,7 +128,10 @@ public:
         }
         return r;
     }
-    uint32_t FindProp(uint32_t cls, const std::string& prop) const {
+    // 07.12: поиск поля/функции по имени обходит сотни полей со сборкой строк; в сканах объектов (двери, стекло, цели)
+    // это давало провалы кадра ~28 мс. Результат запоминается по (класс, имя) и сверяется дёшево: FName класса и найденного поля.
+    uint32_t FindProp(uint32_t cls, const std::string& prop) const { return Memo(0, cls, prop, [&] { return FindPropSlow(cls, prop); }); }
+    uint32_t FindPropSlow(uint32_t cls, const std::string& prop) const {
         for (int depth = 0; cls && depth < 40; ++depth) {
             uint32_t c = 0;
             U32(cls + L_.s_children, &c);
@@ -146,26 +149,12 @@ public:
     }
     // Смещение свойства (по цепочке SuperField); -1 если нет.
     int PropOffset(uint32_t cls, const std::string& prop) const {
-        for (int depth = 0; cls && depth < 40; ++depth) {
-            uint32_t c = 0;
-            U32(cls + L_.s_children, &c);
-            for (int n = 0; c && n < 20000; ++n) {
-                if (ObjName(c) == prop) {
-                    uint32_t off = 0;
-                    if (ClassName(c).find("Property") != std::string::npos && U32(c + L_.p_offset, &off)) return (int)off;
-                }
-                uint32_t nx = 0;
-                if (!U32(c + L_.f_next, &nx)) break;
-                c = nx;
-            }
-            uint32_t sup = 0;
-            if (!U32(cls + L_.s_super, &sup)) break;
-            cls = sup;
-        }
-        return -1;
+        const uint32_t c = FindProp(cls, prop); uint32_t off = 0;
+        return (c && U32(c + L_.p_offset, &off)) ? (int)off : -1;
     }
     // UFunction по имени в классе и его предках; 0 если нет. Func (нативный exec / ProcessInternal) лежит в UFunction + u_func.
-    uint32_t FindFunction(uint32_t cls, const std::string& name) const {
+    uint32_t FindFunction(uint32_t cls, const std::string& name) const { return Memo(1, cls, name, [&] { return FindFunctionSlow(cls, name); }); }
+    uint32_t FindFunctionSlow(uint32_t cls, const std::string& name) const {
         for (int depth = 0; cls && depth < 40; ++depth) {
             uint32_t c = 0;
             U32(cls + L_.s_children, &c);
@@ -235,6 +224,21 @@ public:
     long classRebuilds = 0, classMissSkipped = 0; std::string lastMissName;
 private:
     std::chrono::steady_clock::time_point lastRebuild_{};
+    struct MemoVal { uint32_t clsName = 0, obj = 0, objName = 0, goNum = 0; };
+    mutable std::unordered_map<std::string, MemoVal> memo_;
+    template <class F> uint32_t Memo(int kind, uint32_t cls, const std::string& name, F&& slow) const {
+        uint32_t cn = 0; if (!cls || !U32(cls + L_.o_name, &cn)) return slow();
+        std::string key(reinterpret_cast<const char*>(&cls), 4); key.push_back(char('0' + kind)); key += name;
+        const auto it = memo_.find(key);
+        if (it != memo_.end() && it->second.clsName == cn) {
+            const MemoVal& m = it->second;
+            if (!m.obj) { if (m.goNum == go_num_) return 0; }   // промах верен, пока не подгрузились объекты
+            else { uint32_t on = 0; if (U32(m.obj + L_.o_name, &on) && on == m.objName) return m.obj; }
+        }
+        if (memo_.size() > 8192) memo_.clear();
+        MemoVal v; v.clsName = cn; v.goNum = go_num_; v.obj = slow(); if (v.obj) U32(v.obj + L_.o_name, &v.objName);
+        memo_[key] = v; return v.obj;
+    }
     bool RebuildAllowed(const std::string& name) {
         const auto now = std::chrono::steady_clock::now(); lastMissName = name;
         if (lastRebuild_.time_since_epoch().count() != 0 && now - lastRebuild_ < std::chrono::seconds(5)) { ++classMissSkipped; return false; }

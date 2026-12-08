@@ -30,7 +30,7 @@ The source tree does not contain the release binaries. Build them first if insta
 
 ## Controls and features
 
-Move with the stick; swing your arms to run and swing to jump. Crouch to slide and roll on landing. Use your hands on bars, ladders, ledges, balance beams, pipes, valves, glass and ziplines. Punch, kick and disarm enemies in the tutorial. The mod shows your body, legs and tracked hands with finger movement and haptics. Use the VR panel's laser for the game's menus, look at your watch for mission objectives, and use the separate Reaction Time button. The tutorial recognizes VR movements.
+Move with the stick; swing your arms to run and swing to jump. Crouch to slide and roll on landing. Use your hands on bars, ladders, ledges, balance beams, pipes, valves, glass and ziplines. Punch, kick and disarm enemies in the tutorial. The mod shows your body, legs and tracked hands with finger movement and haptics. Use the VR panel's laser for the game's menus, press X on the left controller for mission objectives, press B for a red arrow pointing to your goal, hold any trigger to skip a cutscene, and use the separate Reaction Time button. The tutorial recognizes VR movements.
 
 Wall climbing, weapons and two-handed grips, cutscene modes, VR settings, height calibration and spectator mode are experimental. Individual scenes and devices may need further testing.
 

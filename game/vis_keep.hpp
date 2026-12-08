@@ -15,12 +15,13 @@ void MevrGameLog(const char* fmt, ...);
 namespace mevr_game {
 class VisKeep {
 public:
-    static inline std::atomic<bool> sOn{true};
+    // MEVR_VISKEEP=0 — выключить расширение границ (A/B: свет на руках, L1 07.12)
+    static inline std::atomic<bool> sOn{[] { const char* e = std::getenv("MEVR_VISKEEP"); return !(e && e[0] == '0'); }()};
     void Tick(EngineLink& eng, uint32_t pawn) {
         if (!pawn) return; const DWORD nw = GetTickCount(); if (nw - last_ < 500u) return; last_ = nw;
         auto& rf = eng.refl(); const uint32_t tp = rf.FindClass("TdPawn"); if (!tp) return;
-        static const char* props[2] = {"Mesh1p", "Mesh3p"};
-        for (int i = 0; i < 2; ++i) {
+        static const char* props[3] = {"Mesh1p", "Mesh3p", "Mesh1pLowerBody"};   // 07.12: ноги 1p тоже (куллинг тела, O1)
+        for (int i = 0; i < 3; ++i) {
             const int o = rf.PropOffset(tp, props[i]); uint32_t m = 0; if (o < 0 || !rf.U32(pawn + o, &m) || !m) continue;
             const uint32_t mc = rf.ClassOf(m); if (!mc) continue;
             uint32_t a = 0, mk = 0, bits = 0; bool hid = false, ons = false, fixedOn = false;
@@ -50,8 +51,9 @@ public:
     // Эксперимент (MEVR_FOVLOCK=1, по умолчанию выкл.): UE3 отсекает объекты по FOV камеры игры, широкий FOV мы пишем в DefaultFOV/FOVAngle (fov_force.hpp), но во время катсцены
     // FOV задаёт камера катсцены (Matinee) и отсечение идёт по узкому конусу: пропадают предметы и тело Фейт у краёв глаза шлема (жалоба 02.11). Здесь на камере игрока
     // включается Camera.bLockedFOV/LockedFOV = целевой FOV (штатный SetFOV): тест, ослабляет ли это отсечение в катсцене. Читаем обратно и логируем.
-    void FovLockTick(EngineLink& eng, float targetDeg) {
-        static const bool on = [] { const char* e = std::getenv("MEVR_FOVLOCK"); return e && e[0] == '1'; }();
+    void FovLockTick(EngineLink& eng, float targetDeg, bool force = false) {   // force: проба R2 08.12 — карта главного меню (MEVR_MENUFOVLOCK=1)
+        static const bool envOn = [] { const char* e = std::getenv("MEVR_FOVLOCK"); return e && e[0] == '1'; }();
+        const bool on = envOn || force;
         const DWORD nw = GetTickCount(); if (!on || nw - lastLock_ < 1000u || !eng.ctrl()) return; lastLock_ = nw;
         auto& rf = eng.refl(); const uint32_t pcc = rf.FindClass("TdPlayerController"), cc = rf.FindClass("Camera"); if (!pcc || !cc) return;
         const int pco = rf.PropOffset(pcc, "PlayerCamera"); uint32_t cam = 0; if (pco < 0 || !rf.U32(eng.ctrl() + pco, &cam) || !cam) return;
@@ -61,6 +63,6 @@ public:
         if (!(bits & mk) || std::fabs(cur - targetDeg) > 0.5f) { bits |= mk; eng.mem().Write(a, &bits, 4); eng.mem().Write(cam + oLF, &targetDeg, 4); MevrGameLog("[fovlock] Camera %08X: bLockedFOV=1 LockedFOV %.0f -> %.0f", (unsigned)cam, cur, targetDeg); }
     }
 private:
-    DWORD last_ = 0, lastLock_ = 0; bool hid_[2] = {}, ons_[2] = {}, seen_[2] = {}, logged_[2] = {}; uint32_t shadowSeen_[2] = {};
+    DWORD last_ = 0, lastLock_ = 0; bool hid_[3] = {}, ons_[3] = {}, seen_[3] = {}, logged_[3] = {}; uint32_t shadowSeen_[3] = {};
 };
 }  // namespace mevr_game

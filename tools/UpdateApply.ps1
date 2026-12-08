@@ -98,11 +98,13 @@ function Install-MevrUpdate([string]$Root,$Release,[string]$Version,[bool]$Local
     $tempRoot=Join-Path ([IO.Path]::GetTempPath()) ('mevr-update-download-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force $tempRoot | Out-Null
     $archivePath=Join-Path $tempRoot $zipName; $sumPath=Join-Path $tempRoot $sumName; $extract=Join-Path $tempRoot 'extract'
+    if (Get-Command Set-MevrUpdateStatus -ErrorAction SilentlyContinue) { Set-MevrUpdateStatus "Downloading v$Version..." }
     Copy-MevrAsset ([string]$zipAsset[0].browser_download_url) $archivePath $LocalFeed
     Copy-MevrAsset ([string]$sumAsset[0].browser_download_url) $sumPath $LocalFeed
     $sumText=[IO.File]::ReadAllText($sumPath).Trim()
     if ($sumText -notmatch '^([0-9A-Fa-f]{64})(?:\s+\*?[^\r\n]+)?$') { throw 'Invalid SHA-256 file.' }
     $expected=$Matches[1]; if ((Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash -ine $expected) { throw 'Downloaded update failed SHA-256 verification.' }
+    if (Get-Command Set-MevrUpdateStatus -ErrorAction SilentlyContinue) { Set-MevrUpdateStatus "Installing v$Version..." }
     New-Item -ItemType Directory -Force $extract | Out-Null
     $archive=[IO.Compression.ZipFile]::OpenRead($archivePath)
     $relativeFiles=New-Object 'System.Collections.Generic.List[string]'

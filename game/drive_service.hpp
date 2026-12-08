@@ -22,6 +22,7 @@
 #include "tutorial_trace.hpp"
 #include "tutorial_touch.hpp"
 #include "tutorial_hints.hpp"
+#include "nav_arrow.hpp"
 #include "../core/native_menu.hpp"
 #include "../core/native_vr_settings.hpp"
 #include "../core/cine_detect.hpp"
@@ -54,6 +55,7 @@
 #include "../core/door_punch_policy.hpp"
 #include "../core/fist_strike.hpp"
 #include "../core/disarm_detect.hpp"
+#include "../core/body_mode.hpp"
 #include "../core/vault_kick.hpp"
 #include "../core/target_pick.hpp"
 #include "../core/roll_sounds.hpp"
@@ -72,6 +74,7 @@
 #include "../core/hand_calibration.hpp"
 #include "../core/me_arm_pose.hpp"
 #include "../core/grip_pose.hpp"
+#include "../core/pipe_grip.hpp"
 #include "../core/visual_arm.hpp"
 #include "../core/torso_heading.hpp"
 #include "skel_hook.hpp"
@@ -101,6 +104,7 @@ public:
     static inline bool sHandExtrapOn_ = true;
     TutorialTrace tutorialTrace_;
     TutorialTouch tutorialTouch_;
+    NavArrowTick navArrow_;   // 07.12 стрелка «куда бежать» на B (game/nav_arrow.hpp)
     TutorialHints tutorialHints_;
     long ticks = 0, driven = 0, releases = 0, snaps = 0;
     void TickUi(EngineLink& eng) {
@@ -136,6 +140,9 @@ public:
         tutorialTrace_.Tick(eng,pawn); PSeg("trace-Tick");
         TickUi(eng); PSeg("TickUi");
         PollLiveParams(); PSeg("PollLive");
+        navArrow_.Tick(eng, pawn, g_menuMap.load()); PSeg("navArrow");
+        { static const bool menuFovLock = [] { const char* e = std::getenv("MEVR_MENUFOVLOCK"); return e && e[0] == '1'; }();   // R2 08.12: куллинг уровня меню —
+          if (menuFovLock && g_menuMap.load()) visKeep_.FovLockTick(eng, 140.f, true); }   // 08.12: действует на стартовой сцене; в главном меню матине пишет CameraActor.FOVAngle=70 каждый кадр — не помогает   // проба: штатный Camera.bLockedFOV=140 в меню (по умолч. выкл.), мерить [cam] fx   // 07.12 стрелка «куда бежать» на B (game/nav_arrow.hpp)
         if (pawn && FileFlag(L"\\MeVR\\press.now")) {   // проба без человека: нажать ближайшую кнопку TdTrigger_Dynamic штатным UsedBy
             auto& rf = eng.refl(); const uint32_t tc = rf.FindClass("TdTrigger_Dynamic"); float pl[3]; uint32_t best = 0; float bd = 1e30f;
             if (tc && ReadLoc(eng, pawn, pl)) for (uint32_t i = 0; i < rf.NumObjects(); ++i) { const uint32_t o = rf.Obj(i); if (!o || rf.ClassOf(o) != tc) continue; float q[3]; if (!ReadLoc(eng, o, q)) continue; const float d = (q[0]-pl[0])*(q[0]-pl[0])+(q[1]-pl[1])*(q[1]-pl[1])+(q[2]-pl[2])*(q[2]-pl[2]); if (d < bd) { bd = d; best = o; } }
@@ -281,16 +288,19 @@ public:
                     const float rx = mevr_game::g_renderCamX.load() - loc[0], ry = mevr_game::g_renderCamY.load() - loc[1], rz = mevr_game::g_renderCamZ.load() - loc[2];
                     const bool allowed=!menuMap;
                     cs.renderDistUu = std::sqrt(rx * rx + ry * ry + rz * rz); if (!allowed) { cs.ignoreMove = 0; cs.viewTargetKnown = false; cs.renderDistUu = -1.f; cdet.reset(); }
+                    // Достоверная активная сцена сумки известна до задержки мягкого детектора.
+                    // Только конкретный ключ и прежние защиты: остальные сцены и лифт не меняем.
+                    mevr_game::CineSceneLookup::Match scene;
+                    if (allowed && ropeburn)
+                        scene = mevr_game::CineSceneLookup::Find(cineRules, "Subway_Roof_Spt.InterpData");
+                    else if (allowed && (cdet.active() || act || !previousCineKey.empty()))
+                        scene = cineLookup.Playing(eng, cineRules);
+                    cs.knownBagScene = scene.key == "edge_pt2_spt.interpdata_8";
                     cdet.update(cs, (float)dt);
                     // 29.11 (HMD 19:15, босс): родное выхватывание оружия (MovementState игрока 18 = MOVE_Snatch) идёт ~2.8 с и не должно отменяться; на это время — комфортный вид, как в катсцене.
                     bool snatchNow = false; { static const int oMsS = [&] { const uint32_t tc = rf.FindClass("TdPawn"); return tc ? rf.PropOffset(tc, "MovementState") : -1; }(); unsigned char msS = 0;
                         if (allowed && pawn && oMsS >= 0 && rf.ReadBytes(pawn + oMsS, &msS, 1) && msS == 18) { snatchNow = true; snatchUntilT_ = GetTickCount() + 400; } else if (snatchUntilT_ && GetTickCount() < snatchUntilT_) snatchNow = allowed; }
                     const bool a = (cdet.active() && allowed) || snatchNow;
-                    mevr_game::CineSceneLookup::Match scene;
-                    if (allowed && ropeburn)
-                        scene = mevr_game::CineSceneLookup::Find(cineRules, "Subway_Roof_Spt.InterpData");
-                    else if (allowed && (a || act || !previousCineKey.empty()))
-                        scene = cineLookup.Playing(eng, cineRules);
                     mevr_game::g_cineSceneMode = snatchNow ? mevr::CineComfort : scene.mode;
                     if (scene.key != previousCineKey) {
                         if (!scene.key.empty()) MevrGameLog("[cine-route] scene=%s mode=%d", scene.key.c_str(), int(scene.mode));
@@ -393,6 +403,17 @@ public:
           } }
         { static const bool devOn = [] { const char* e = std::getenv("MEVR_DEVCMD"); return e && e[0] == '1'; }(); static DWORD tdc = 0; const DWORD nw = GetTickCount();
           if (devOn && nw - tdc > 300) { tdc = nw; DevCommandPoll(eng); } }
+        {   // L1 07.12: пресет Graphics Quality в Video Settings ставит ShadowFilterQualityBias=0 -> руки плоско-чёрные и свет «ломается» у стен
+            // (Edge_p после трубы; sim A/B: 0 -> чёрные 2/2, 1 -> норм 2/2, SCALE SET 1 вживую -> норм; artifacts/night-20261207/light-*).
+            // Держим не ниже MEVR_SHADOWFILTER_MIN (по умолчанию 1, 0 = выкл.) после смены карты и после закрытия меню.
+            static const int sfMin = [] { const char* e = std::getenv("MEVR_SHADOWFILTER_MIN"); return e && e[0] >= '0' && e[0] <= '9' ? e[0] - '0' : 1; }();
+            static uint64_t sfEpoch = ~0ull; static bool sfMenu = false; static DWORD sfDue = 0; const DWORD nw = GetTickCount();
+            const uint64_t ep = g_cineEpoch.load(); const bool menu = (g_gameCtl.load() & (1u << 13)) != 0;
+            if (sfMin > 0) {
+                if (ep != sfEpoch || (sfMenu && !menu)) { sfEpoch = ep; sfDue = nw + 1000; if (!sfDue) sfDue = 1; }
+                if (sfDue && !menu && (int)(nw - sfDue) >= 0) { sfDue = 0; char c[64]; sprintf_s(c, "scale set ShadowFilterQualityBias %d", sfMin); RunConsole(eng, c, "shadowfilter"); }
+            }
+            sfMenu = menu; }
         { static DWORD ttd = 0; const DWORD nw = GetTickCount(); if (nw - ttd > 1500 && FileFlag(L"\\MeVR\\tut.on")) { ttd = nw; TutDump(eng); } }   // read-only разведка критериев туториала: лог [tut]
         { static DWORD tsk = 0; const DWORD nw = GetTickCount(); if (nw - tsk > 1500 && FileFlag(L"\\MeVR\\skel.on")) { tsk = nw; SkelScan(eng, pawn); } }   // read-only разведка скелета рук (ИК): лог [skel]
         { static DWORD tvs = 0; const DWORD nw = GetTickCount(); if (nw - tvs > 500 && FileFlag(L"\\MeVR\\vols.on")) { tvs = nw; VolumeScan(eng); } }
@@ -679,6 +700,22 @@ public:
         // высота начала падения = последняя опора (хват за уступ тоже опора: падение обнуляется); урон от посадки считает сама ME
         if (!menuMap) menuYawSet_ = false;
         else if (!menuYawSet_) { menuYaw_ = (float)std::atan2(o.fwdX, -o.fwdZ); menuYawSet_ = true; }   // главное меню: курс игры выставляется один раз (поворот к плашке), дальше за головой не ходит
+        {   // 08.12 (пользователь: «при появлении в меню сбрасывать моё положение, чтобы я смотрел в правильную сторону»): через 1.5 с после входа
+            // на карту меню — тот же рецентр, что после катсцены: хост берёт текущий курс головы за «вперёд», курс — камеры матине (CameraCache).
+            const uint64_t nm = GetTickCount64();
+            if (!menuMap) { menuEnterMs_ = 0; menuRecDone_ = false; }
+            else if (!menuEnterMs_) menuEnterMs_ = nm;
+            else if (!menuRecDone_ && nm - menuEnterMs_ >= 1500) {
+                menuRecDone_ = true; auto& rf = eng.refl();
+                static const int oPCm = rf.PropOffset(rf.FindClass("PlayerController"), "PlayerCamera"), oCCm = rf.PropOffset(rf.FindClass("Camera"), "CameraCache");
+                int32_t cr[3] = {}; uint32_t pcam = 0; const uint32_t ctlr = eng.ctrl();
+                if (ctlr && oPCm >= 0 && oCCm >= 0 && rf.U32(ctlr + oPCm, &pcam) && pcam && rf.ReadBytes(pcam + oCCm + 16, cr, 12)) {
+                    const float yawRad = (float)((int16_t)(cr[1] & 0xFFFF)) * 6.2831853f / 65536.f;
+                    mevr_game::g_recenterYaw.store(-yawRad); mevr_game::g_recenterSeq.fetch_add(1);
+                    MevrGameLog("[recenter] вход в главное меню: взгляд на курс камеры меню %.1f град", yawRad * 57.2958);
+                } else MevrGameLog("[recenter] вход в главное меню: камера не прочитана, рецентр пропущен");
+            }
+        }
         {   // 28.11 (видео 16:56): игра сама повернула контроллер (окно захвата катсцены -94 -> 30 град, возрождение, «запустить главу») — читаем курс ДО своей записи и просим хост довернуть взгляд игрока
             int32_t crr[3] = {};
             if (!menuMap && eng.ReadControllerRot(crr)) {
@@ -779,6 +816,9 @@ public:
                 sLegFloorZ_ = o.grounded ? (float)((double)tl[2] - curHH_) : std::numeric_limits<float>::quiet_NaN();   // 22.11 вечер: на земле пол = низ капсулы; В ВОЗДУХЕ пола нет (вис: дно капсулы у головы — старый «пол» задирал таз обратно к глазам и отменял клэмп)
                 sLegAir_ = !o.grounded;   // 22.11: плоскость «глаза − keepBelow» активна только в воздухе
                 if (sLegAir_) sLegAirStamp_ = GetTickCount64();   // окно 0.35 с после посадки — кадры выхода на уступ тоже под клэмпом/висе
+                if (ev.rolled) { sLegRollT_ = GetTickCount64(); const auto& rpl = core_->trv().params(); sLegRollDur_ = std::max(rpl.rollMinTime, rpl.rollSpin ? rpl.rollSpinTime : 0.0); }   // 07.12: клэмп ног молчит в кувырке
+                if (ev.landed && !legPrevClimb_) sLegLandT_ = GetTickCount64();   // и 0,35 с после посадки с падения (выход с хвата — нет: там окно вис→уступ)
+                legPrevClimb_ = core_->trv().body.climbing;
             }
             PSeg("LegLevel"); if (ev.slideEnded || (slideFxOn_ && !core_->trv().slidingNow())) SlideFx(eng, pawn, false);
             if (ev.wallJumped || ev.wallKicked || ev.hangJumped) HapticOut::Fire(3, 0.5f, 90.f);
@@ -886,7 +926,8 @@ public:
           }
           { float wh[2][3]; bool wok[2]; for (int h = 0; h < 2; ++h) { wok[h] = core_->handWorldOk[h]; wh[h][0] = float(-core_->handWorld[h].z * 100.0); wh[h][1] = float(core_->handWorld[h].x * 100.0); wh[h][2] = float(core_->handWorld[h].y * 100.0); } const bool wtr[2] = {in.trigger[0], in.trigger[1]}; const float wta[2] = {mevr::arm::gMeTriggerAnalog[0], mevr::arm::gMeTriggerAnalog[1]}; const float wgr[2] = {mevr::arm::gMeGripAnalog[0], mevr::arm::gMeGripAnalog[1]}; const unsigned busy = core_->gripRideHold() ? 3u :
               (static_cast<unsigned>(core_->trv().holding(0)) | (static_cast<unsigned>(core_->trv().holding(1)) << 1));
-            weaponProbe_.Tick(eng, pawn, wh, wok, wtr, wta, wgr, dt, busy); visKeep_.Tick(eng, pawn); visKeep_.FovLockTick(eng, 140.f); }   // Занятая лазанием или тросом кисть не берёт оружие.
+            const int pickStance = core_->trv().slidingNow() ? 2 : (core_->trv().body.grounded && core_->trv().body.tucked ? 1 : 0);   // 0 стоя, 1 присед, 2 подкат: в низкой стойке зона подбора оружия с пола шире (weapon_probe.hpp)
+            weaponProbe_.Tick(eng, pawn, wh, wok, wtr, wta, wgr, dt, busy, pickStance); visKeep_.Tick(eng, pawn); visKeep_.FovLockTick(eng, 140.f); BodyModeTick(eng, pawn); }   // Занятая лазанием или тросом кисть не берёт оружие.
           PSeg("после-Fist"); DisarmTick(eng, pawn, o, in, dt); PSeg("Disarm");   // обезоруживание: хват у вооружённого врага + рывок к себе (ME_FIST_COMBAT, F6)
           PSeg("до-Fist"); FistTick(eng, pawn, o, dt, ev.jumped); PSeg("Fist");   // бой кулаками (ME_FIST_COMBAT): удар кистью/пинок по TdBotPawn -> TakeDamage с родным DamageType
           BargeTick(eng, pawn, o, obs, dt); PSeg("Barge");   // удар/толчок рукой по двери — на любой карте (раньше стоял внутри if (tutCls_) и работал только в туториале)
@@ -925,7 +966,7 @@ public:
             else { eng.WriteEnterFallingHeight(pawn, fallFromZ_); CallLanded(eng, pawn); eng.WriteEnterFallingHeight(pawn, tl[2]); } }
           else if (fh > hardLanding_) { MevrGameLog("[puppet] падение %.0f uu (> %.0f): вызываю Landed -> урон", fh, hardLanding_); eng.WriteEnterFallingHeight(pawn, fallFromZ_); CallLanded(eng, pawn); eng.WriteEnterFallingHeight(pawn, tl[2]); } }
           if (ev.landed) zipFall_ = false;
-          if (ev.grabbed[0] || ev.grabbed[1]) MevrGameLog("[puppet] событие: хват рука=%d%d", (int)ev.grabbed[0], (int)ev.grabbed[1]);
+          if (ev.grabbed[0] || ev.grabbed[1]) { const auto& tg = core_->trv(); const auto ga = tg.anchorOf(ev.grabbed[0] ? 0 : 1); MevrGameLog("[puppet] событие: хват рука=%d%d магнит=%d%d тип=%d/%d (1 плоскость 2 кромка 3 стержень 4 труба) якорь=(%.2f,%.2f,%.2f)", (int)ev.grabbed[0], (int)ev.grabbed[1], (int)ev.gripMagnet[0], (int)ev.gripMagnet[1], tg.holding(0) ? int(tg.gripKindOf(0)) : 0, tg.holding(1) ? int(tg.gripKindOf(1)) : 0, ga.x, ga.y, ga.z); }   // магнит — хват взят по gripMagnetR (07.12)
           if (ev.dashed) MevrGameLog("[puppet] событие: дэш");
           if (ev.slideBegan) MevrGameLog("[puppet] событие: подкат");
           if (ev.glideBegan) { const double* gd = core_->glideDiag(); MevrGameLog("[puppet] событие: глайд включён %s v=%.1f vy=%.1f бег=%.2f руки: между=%.2f ниже головы L=%.2f R=%.2f наклон=%.2f", core_->trv().glideViaTrigger() ? "триггерами" : "позой рук", std::hypot(core_->trv().body.vx, core_->trv().body.vz), core_->trv().body.vy, stepSp_, gd[0], gd[1], gd[2], gd[3]); }
@@ -956,7 +997,7 @@ public:
     }
 private:
     static constexpr double kHalfH = 90.0;     // половина высоты цилиндра pawn, uu
-    float menuYaw_ = 0; bool menuYawSet_ = false;
+    float menuYaw_ = 0; bool menuYawSet_ = false; uint64_t menuEnterMs_ = 0; bool menuRecDone_ = false;   // 08.12 рецентр взгляда при входе в главное меню
     float prevLoc_[3] = {}; bool havePrevLoc_ = false;
     bool ready_ = false, driving_ = false, haveJump_ = false, coreActivePrev_ = false; uint8_t lastMove_ = 0; int32_t lastHp_ = 0; struct Rg { float l[3], v[3], t[3], hh; int g, m; } ring_[10]; unsigned ringN_ = 0;
     double curHH_ = kHalfH, curR_ = 30.0; int cylFights_ = 0;
@@ -1376,11 +1417,23 @@ private:
         const int mo = rf.PropOffset(rf.ClassOf(comp), "StaticMesh");
         return (mo >= 0 && rf.U32(comp + mo, &m) && m) ? rf.ObjName(m) : std::string();
     }
+    // 07.12 лаги: поиск двери делал 2 полных прохода по GObjects, скан стекла — третий (вместе ~28 мс раз в 1–2 с на бегу).
+    // Теперь один проход собирает все InterpActor, список живёт 1 с; потребители проверяют живость и класс сами.
+    std::vector<uint32_t> interpList_; DWORD interpListT_ = 0; uint32_t interpListCls_ = 0;
+    const std::vector<uint32_t>& InterpActors(EngineLink& eng, uint32_t cls) {
+        const DWORD nw = GetTickCount();
+        if (cls != interpListCls_ || interpList_.empty() || nw - interpListT_ > 1000) {
+            auto& rf = eng.refl(); interpList_.clear(); interpListCls_ = cls; interpListT_ = nw;
+            for (uint32_t i = 0; i < rf.NumObjects(); ++i) { const uint32_t o = rf.Obj(i); if (o && rf.ClassOf(o) == cls) interpList_.push_back(o); }
+        }
+        return interpList_;
+    }
     uint32_t FindDoorActor(EngineLink& eng, const float* pl) {
         auto& rf = eng.refl(); const uint32_t cls = rf.FindClass("InterpActor"); if (!cls) return 0;
         uint32_t best = 0, bestNg = 0; float bd = 1e30f, bdNg = 1e30f; std::string bestMesh, bestNgMesh;
-        for (uint32_t i = 0; i < rf.NumObjects(); ++i) {
-            const uint32_t o = rf.Obj(i); if (!o || rf.ClassOf(o) != cls) continue;
+        const std::vector<uint32_t> interp = InterpActors(eng, cls);
+        for (const uint32_t o : interp) {
+            if (!ObjAlive(eng, o) || rf.ClassOf(o) != cls) continue;
             uint32_t ia = 0, im = 0; if (!rf.BoolLoc(o, cls, "bInteractable", &ia, &im) || !ia) continue; uint8_t bv = 0; if (!eng.mem().Read(ia, &bv, 1) || !(bv & im)) continue;
             float p[3]; if (!ReadLoc(eng, o, p)) continue; const float dx = p[0] - pl[0], dy = p[1] - pl[1], dz = p[2] - pl[2], d = dx * dx + dy * dy + dz * dz;
             if (d < 6000.f * 6000.f && (d < bd || d < bdNg)) {
@@ -1392,8 +1445,8 @@ private:
         if (bestNg && bdNg < 1500.f * 1500.f) { best = bestNg; bestMesh = bestNgMesh; }   // лог 16:56 Flight: окна вдоль коридора держали «ближайшую дверь», обычная находилась лишь у самой створки (поиск раз в 2 с) — «открывается через раз"; стекло ведает отдельный список панелей
         {   // 28.11 (видео 17:42: дверь «открывается где-то справа, не вся»): ближайший интерактивный актёр — S_DoorClosingMech (доводчик у петли), а не полотно. Ищем рядом (<4 м) не-доводчик и не стекло; все кандидаты <8 м пишем в лог.
             auto& rf2 = eng.refl(); const uint32_t cls2 = rf2.FindClass("InterpActor"); uint32_t alt = 0; float ad = 1e30f; std::string altMesh; int shown = 0;
-            for (uint32_t i = 0; i < rf2.NumObjects() && cls2; ++i) {
-                const uint32_t o = rf2.Obj(i); if (!o || rf2.ClassOf(o) != cls2) continue;
+            for (const uint32_t o : interp) {
+                if (!cls2 || !ObjAlive(eng, o) || rf2.ClassOf(o) != cls2) continue;
                 uint32_t ia = 0, im = 0; uint8_t bv = 0; if (!rf2.BoolLoc(o, cls2, "bInteractable", &ia, &im) || !ia || !eng.mem().Read(ia, &bv, 1) || !(bv & im)) continue;
                 float p[3]; if (!ReadLoc(eng, o, p)) continue; const float dx = p[0] - pl[0], dy = p[1] - pl[1], dz = p[2] - pl[2], d = dx * dx + dy * dy + dz * dz; if (d > 800.f * 800.f) continue;
                 const std::string m = ReadMeshName(eng, o);
@@ -1418,8 +1471,9 @@ private:
         auto& rf = eng.refl(); const uint32_t cls = rf.FindClass("InterpActor");
         glassList_.clear();
         if (!cls) return;
-        for (uint32_t i = 0; i < rf.NumObjects(); ++i) {
-            const uint32_t o = rf.Obj(i); if (!o || rf.ClassOf(o) != cls) continue;
+        const std::vector<uint32_t> interp = InterpActors(eng, cls);
+        for (const uint32_t o : interp) {
+            if (!ObjAlive(eng, o) || rf.ClassOf(o) != cls) continue;
             float p[3]; if (!ReadLoc(eng, o, p)) continue;
             if (std::hypot(p[0] - pl[0], p[1] - pl[1]) > 900.f || std::fabs(p[2] - pl[2]) > 700.f) continue;
             const std::string m = ReadMeshName(eng, o);
@@ -1831,6 +1885,26 @@ private:
     // зачёт идёт через контроллер цели TdAI_Tutorial.OnDisarmed() (шлёт нужный ETE_FrontDisarm/RearDisarm по DisarmEventIdentifier и возвращает ИИ в Idle),
     // запасной путь — событие этапа напрямую (TutNotify 9/8), затем ETE_WeaponDropped(19) через ~0.8 с. Выключатель: тот же fist.off.
     WeaponProbe weaponProbe_; VisKeep visKeep_;
+    // 07.12 body.mode (core/body_mode.hpp): 1 — только руки с IK, нижняя часть тела (Mesh1pLowerBody) не рисуется владельцу.
+    // Штатный SetOwnerNoSee (PrimitiveComponent); игра сама переключает его в SetFirstPerson — поэтому проверка раз в 0.5 с.
+    int bodyMode_ = 0; bool bodyLowerHidByUs_ = false; DWORD bodyModeT_ = 0; uint32_t bodyLowerMesh_ = 0;
+    void BodyModeTick(EngineLink& eng, uint32_t pawn) {
+        const DWORD nw = GetTickCount(); if (!pawn || nw - bodyModeT_ < 500u) return; bodyModeT_ = nw;
+        auto& rf = eng.refl(); const uint32_t tp = rf.FindClass("TdPawn"), pc = rf.FindClass("Pawn"); if (!tp || !pc) return;
+        const int oLow = rf.PropOffset(tp, "Mesh1pLowerBody"), o1p = rf.PropOffset(tp, "Mesh1p"), oMesh = rf.PropOffset(pc, "Mesh");
+        uint32_t low = 0, m1p = 0, cur = 0;
+        if (oLow < 0 || o1p < 0 || oMesh < 0 || !rf.U32(pawn + oLow, &low) || !low || !rf.U32(pawn + o1p, &m1p) || !rf.U32(pawn + oMesh, &cur)) return;
+        if (low != bodyLowerMesh_) { bodyLowerMesh_ = low; bodyLowerHidByUs_ = false; }   // новый pawn (респавн/загрузка): старая правка не наша
+        uint32_t a = 0, mk = 0, bits = 0; bool noSee = false;
+        if (rf.BoolLoc(low, rf.ClassOf(low), "bOwnerNoSee", &a, &mk) && rf.U32(a, &bits)) noSee = (bits & mk) != 0; else return;
+        const int act = mevr::BodyModeLowerAction(bodyMode_, cur == m1p, noSee, bodyLowerHidByUs_);
+        if (act < 0) return;
+        const bool called = CallNamed(eng, low, "SetOwnerNoSee", {{"bNewOwnerNoSee", (uint64_t)act, 4}});
+        if (!called && rf.U32(a, &bits)) { bits = act ? (bits | mk) : (bits & ~mk); eng.mem().Write(a, &bits, 4); }   // запасной путь: бит напрямую (прокси рендера может обновиться только при переподключении компонента)
+        bool after = noSee; if (rf.U32(a, &bits)) after = (bits & mk) != 0;
+        bodyLowerHidByUs_ = act == 1 && after;
+        MevrGameLog("[body-mode] режим %d: нижняя часть тела %s, SetOwnerNoSee вызов=%d, bOwnerNoSee %d->%d", bodyMode_, act ? "скрыта" : "возвращена", (int)called, (int)noSee, (int)after);
+    }
     mevr::DisarmDetect disarm_; DWORD disarmDropT_ = 0; int disarmDropEvt_ = 0;
     // ---- Проба разоружения (docs/specs/ME_DISARM_VR_2026_10_25.md, этап 0). Включается файлом %LOCALAPPDATA%\MeVR\disarm_probe.ini (строки key=value: anim, pauseAt=0.6,1.2 (сек клипа), holdSec=3, maxSec=14).
     // По срабатыванию обычного детектора (этапы 30/31/33) вместо ETE запускает клип на враге (StartCannedMove(36) + TriggerCannedAnim), пишет `[disarm-probe]` раз в 0.1 с (время/длина/Rate клипа, позиции), замораживает клип (Rate=0) на заданных секундах и продолжает.
@@ -1838,16 +1912,19 @@ private:
     bool CallNamed(EngineLink& eng, uint32_t obj, const char* fname, std::initializer_list<FnArg> args, uint64_t* ret = nullptr, unsigned char* retBytes = nullptr) {
         auto& rf = eng.refl(); const uint32_t fn = obj ? rf.FindFunction(rf.ClassOf(obj), fname) : 0; if (!fn) return false;
         uint32_t vt = 0, pe = 0; rf.U32(obj, &vt); rf.U32(vt + 61 * 4, &pe); if (!pe) return false;
-        unsigned char buf[160] = {}; uint32_t head = 0; rf.U32(fn + 0x4C, &head); int retOff = -1, retSz = 0, bound = 0;
+        unsigned char buf[160] = {}; uint32_t head = 0; rf.U32(fn + 0x4C, &head); int retOff = -1, retSz = 0, bound = 0; std::string seen;
         for (uint32_t c = head, n = 0; c && n < 16; ++n) {
             if (rf.ClassName(c).find("Property") == std::string::npos) break;
             const std::string nm = rf.ObjName(c); uint32_t off = 0, es = 0; rf.U32(c + 0x64, &off); rf.U32(c + 0x48, &es);
             if (off + es > sizeof buf) return false;
             for (const FnArg& a : args) if (nm == a.name) { std::memcpy(buf + off, &a.v, a.sz < 8 ? a.sz : 8); ++bound; }
+            seen += nm; seen += ' ';
             if (nm == "ReturnValue") { retOff = (int)off; retSz = (int)es; }
             uint32_t nx = 0; if (!rf.U32(c + 0x40, &nx)) break; c = nx; }
-        if (bound < (int)args.size()) { MevrGameLog("[disarm-probe] %s: нашёл %d из %d параметров", fname, bound, (int)args.size()); return false; }
-        if (!RawCall(pe, obj, fn, buf)) return false;
+        if (bound < (int)args.size()) { MevrGameLog("[disarm-probe] %s: нашёл %d из %d параметров (есть: %s)", fname, bound, (int)args.size(), seen.c_str()); return false; }
+        const bool called = RawCall(pe, obj, fn, buf);
+        rf.Refresh();   // 08.12: вызов игры мог загрузить сцену и перевыделить GObjects — дальше в этом же тике читаем по новому адресу
+        if (!called) return false;
         if (ret) { *ret = 0; if (retOff >= 0) std::memcpy(ret, buf + retOff, retSz < 8 ? retSz : 8); }
         if (retBytes && retOff >= 0) std::memcpy(retBytes, buf + retOff, retSz < 16 ? retSz : 16);
         return true;
@@ -3245,7 +3322,7 @@ private:
     int oColl_ = -1, oCH_ = -1, oCR_ = -1;     // Actor.CollisionComponent -> CylinderComponent.CollisionHeight/Radius
     static inline int sFpMode_ = 0, sFpGround_ = 0; static inline float sFpSpeed_ = 0;   // контекст для [fingerpose]
     uint32_t lastPawn_ = 0, lastJump_ = 0; long long last_ = 0; long stepUps_ = 0, sinceFirst_ = 0; ULONGLONG liveStamp_ = 0; double bodyBackDefault_ = 0.0; int oMesh_ = -1, oTrans_ = -1; uint32_t meshPawn_ = 0, meshObj_ = 0; bool haveTr0_ = false; float meshTr0_[3] = {0, 0, 0}, meshBack_ = 10.f, meshBackDefault_ = 10.f; bool seenDrive_ = false; ULONGLONG badSince_ = 0, stuckT_ = 0, stableSince_ = 0; uint32_t stablePawn_ = 0; bool lastGrounded_ = false, haveTgt_ = false; double tgtY_ = 0, prevVy_ = 0; bool stuckLogged_ = false;
-    UeTrace tr_; std::vector<trav::Box> bars_; std::unique_ptr<mevr::TraceWorld> world_; std::unique_ptr<mevr::DriveCore> core_;
+    UeTrace tr_; std::vector<trav::Box> bars_; std::vector<mevr::pipe::Pipe> pipes_; std::unique_ptr<mevr::TraceWorld> world_; std::unique_ptr<mevr::DriveCore> core_;
     // Отодвигание головы от стены: ядро копит смещение, сюда пишется уже применённая к цели часть (для дельты) и прошлая голова.
     mevr::HeadWall headWall_; trav::V3 headW_{}; trav::V3 appliedHeadOff_{}; bool haveHeadW_ = false; DWORD headFileT_ = 0; bool headFileOff_ = false;
     float stuckX_ = 0, stuckZ_ = 0; bool haveStuckRef_ = false; int stuckTicks_ = 0; DWORD stuckLogT_ = 0;
@@ -3260,7 +3337,7 @@ private:
         WIN32_FILE_ATTRIBUTE_DATA fa; ULONGLONG stamp = 0;
         if (GetFileAttributesExW(pth, GetFileExInfoStandard, &fa)) stamp = ((ULONGLONG)fa.ftLastWriteTime.dwHighDateTime << 32) | fa.ftLastWriteTime.dwLowDateTime;
         if (stamp == liveStamp_) return; liveStamp_ = stamp;
-        trav::Params p = mevr::DriveCore::MeParams(); double back = bodyBackDefault_ * 100; double mback = meshBackDefault_; mevr::LocoParams lp; bool runGuardOn = true;
+        trav::Params p = mevr::DriveCore::MeParams(); double back = bodyBackDefault_ * 100; double mback = meshBackDefault_; mevr::LocoParams lp; bool runGuardOn = true; int bodyModeLive = 0; bool leftyLive = false;   /* 07.12: нет строки — умолчание */
         std::string liveText;   // D28: сначала читаем содержимое, потом сбрасываем — при ошибке чтения калибровка рук и параметры не сбрасываются
         if (stamp) {
             FILE* f = nullptr; _wfopen_s(&f, pth, L"rb");
@@ -3270,6 +3347,7 @@ private:
             if (readErr) { liveStamp_ = 0; return; }   // D28: ошибка чтения — тоже без сброса, повтор позже
             if (liveText.compare(0, 3, "\xEF\xBB\xBF") == 0) liveText.erase(0, 3);   // BOM (Notepad UTF-8) ломал первый параметр строки — прогон run3-d28: 'loco.turnScale' считался неизвестным
         }
+        { const bool nav = mevr::NavArrowOnBFromLive(liveText); if (nav != g_navArrowOnB.load()) MevrGameLog("[nav-arrow] nav.arrowOnB=%d", (int)nav); g_navArrowOnB.store(nav); }   // 07.12: стрелка на B (нет файла/строки — 1)
         LoadArmCalibration("");WeaponProbe::ResetParams();hangBody_=true;zipVisUpLive_.clear();zipVisUpDef_=std::numeric_limits<double>::quiet_NaN(); // The menu omits default values; restore them before applying overrides.
         if (stamp) {
             const std::string& text = liveText;
@@ -3363,7 +3441,12 @@ private:
                 if (eq != std::string::npos && line.rfind("armLag_x10", 0) == 0) continue; // obsolete prediction; retained only for old profiles
                 if (eq != std::string::npos && line.rfind("dmgFx", 0) == 0) { double parsed = 2; if (specialNumber(line.c_str() + eq + 1, parsed)) { const int m = (int)(parsed + 0.5); mevr_game::DamageFlash::enabled.store((m & 1) != 0); dmgNative_ = (m & 2) != 0; } continue; }
                 if (eq != std::string::npos && line.rfind("runBack_cm", 0) == 0) { double parsed = 0; if (specialNumber(line.c_str() + eq + 1, parsed)) runBackUU_ = parsed; continue; }
+                if (eq != std::string::npos && line.compare(0, 4, "nav.") == 0) continue;   // nav.arrowOnB разобран выше (core/nav_arrow.hpp), не параметр Traversal
                 if (eq != std::string::npos && line.rfind("bodyBack_cm", 0) == 0) { double parsed = 0; if (specialNumber(line.c_str() + eq + 1, parsed)) back = parsed; continue; }
+                // 07.12 настройки VR Settings: перекат (в Params Traversal), режим тела и левша (ведущая рука для выданного/отобранного оружия)
+                if (eq != std::string::npos && line.rfind("roll.mode", 0) == 0) { double parsed = 0; if (specialNumber(line.c_str() + eq + 1, parsed)) { char rb[48]; std::snprintf(rb, sizeof rb, "rollMode = %d\n", trav::rollModeOf(parsed)); keep += rb; } continue; }
+                if (eq != std::string::npos && line.rfind("body.mode", 0) == 0) { double parsed = 0; if (specialNumber(line.c_str() + eq + 1, parsed)) bodyModeLive = mevr::BodyModeOf(parsed); continue; }
+                if (eq != std::string::npos && line.rfind("input.swapSticks", 0) == 0) { double parsed = 0; if (specialNumber(line.c_str() + eq + 1, parsed)) leftyLive = parsed > 0.5; continue; }   // стики меняет хост; игре — только ведущая рука по умолчанию
                 keep += line; keep += '\n';
             }
             std::vector<std::string> errs; trav::applyProfile(p, keep, &errs);
@@ -3376,6 +3459,8 @@ private:
             }
         } else MevrGameLog("[params_live] файл удалён — параметры ME по умолчанию");
         core_->trv().setParams(p); vrTurnBase_ = liveText; core_->ApplyTurnProfile(liveText); core_->bodyBack = back / 100.0; meshBack_ = (float)mback; core_->loco.p = lp; core_->runGuardOn = runGuardOn;
+        if (bodyModeLive != bodyMode_) MevrGameLog("[params_live] body.mode = %d (%s)", bodyModeLive, bodyModeLive == 1 ? "только руки с IK" : "всё тело");
+        bodyMode_ = bodyModeLive; WeaponProbe::sLeftyDefault.store(leftyLive);
     }
     static bool FileExists(const wchar_t* rel) {   // постоянный флаг: файл не удаляется
         wchar_t p[MAX_PATH]; if (!GetEnvironmentVariableW(L"LOCALAPPDATA", p, MAX_PATH)) return false;
@@ -3699,7 +3784,10 @@ private:
         static mevr::NativeVrScreenProto proto;
         static uint32_t lastScene = 0, rows[mevr::kNativeVrRowCount] = {}, focusedRow = 0, descLabel = 0;
         static unsigned neutralized = 0;
-        static bool choiceOk[mevr::kNativeVrRowCount] = {};   // список значений Choice-строки подменён и подтверждён чтением
+        static bool choiceOk[mevr::kNativeVrRowCount] = {};   // физическая строка: список значений текущей страницы подменён и подтверждён чтением
+        static int page = 0;                                  // 07.12: текущая страница-категория (core: kNativeVrPages)
+        static float slotY[mevr::kNativeVrRowCount] = {}; static bool slotYOk = false;   // Y-места строк сверху вниз (замер на Setup)
+        static uint32_t listStore = 0;
         static bool prepared = false, abandoned = false;   // abandoned: Setup неполный, сцена закрывается — строки не читаем
         auto& rf = eng.refl();
         const uint32_t panelClass = rf.FindClass("UIPanel");
@@ -3717,26 +3805,19 @@ private:
             *cur = f[0]; *lo = f[1]; *hi = f[2]; *nudge = f[3];
             return true;
         };
+        // Пункт i читается только со своей физической строки и только если он на текущей странице (иначе — значение модели).
         auto readRowValue = [&](int i, double* out) {
             const auto& spec = mevr::kNativeVrRows[i];
-            if (!rows[i]) return false;
-            if (spec.kind == mevr::NativeVrRowKind::Toggle) {
-                uint64_t idx = 0;
-                if (!CallNamed(eng, rows[i], "GetCurrentIndex", {}, &idx)) return false;
-                *out = mevr::NativeVrFromToggleIndex((int)(int32_t)idx);
-                return true;
-            }
+            const int slot = mevr::NativeVrItemSlot(i);
+            if (slot < 0 || mevr::NativeVrPageItem(page, slot) != i || !rows[slot] || !choiceOk[slot]) return false;
             if (spec.kind == mevr::NativeVrRowKind::Choice) {
-                // Список не подменился: двухпунктовые строки (0/1 = индексы штатного Off/On) читаем как раньше,
-                // длинный список (угол) по штатным раскладкам не прочитать — строка скрыта, значение остаётся модельным
-                if (!choiceOk[i] && spec.choiceCount > 2) return false;
                 uint64_t idx = 0;
-                if (!CallNamed(eng, rows[i], "GetCurrentIndex", {}, &idx)) return false;
+                if (!CallNamed(eng, rows[slot], "GetCurrentIndex", {}, &idx)) return false;
                 *out = mevr::NativeVrFromChoiceIndex(spec, (int)(int32_t)idx);
                 return true;
             }
             float cur = 0, lo = 0, hi = 0, nudge = 0;
-            if (!sliderRange(rows[i], &cur, &lo, &hi, &nudge)) return false;
+            if (!sliderRange(rows[slot], &cur, &lo, &hi, &nudge)) return false;
             *out = mevr::NativeVrFromSlider(spec, cur, lo, hi);
             return true;
         };
@@ -3744,6 +3825,7 @@ private:
             lastScene = vrScene; prepared = abandoned = false; neutralized = 0; focusedRow = 0; descLabel = 0;
             for (auto& r : rows) r = 0;
             for (auto& c : choiceOk) c = false;
+            page = 0; slotYOk = false; listStore = 0;
         }
         if (vrScene) {
             // SettingsPanel — свойство сцены (TdUIScene_OptionMenu.uc:6), имя в дереве — запасной путь
@@ -3766,7 +3848,7 @@ private:
                     const bool hidden = rf.BoolLoc(child, rf.ClassOf(child), "bHidden", &address, &mask) && rf.U32(address, &bits) && (bits & mask) != 0;
                     inv.push_back({name, isRow, hidden});
                     const int i = mevr::FindNativeVrRowSpec(name);
-                    if (i >= 0 && (mevr::kNativeVrRows[i].kind == mevr::NativeVrRowKind::Slider) == isSlider) rows[i] = child;
+                    if (i >= 0 && (i == mevr::kNativeVrSlotSlider) == isSlider) rows[i] = child;
                 });
                 inventory = mevr::NativeVrRowInventory(inv);
                 bool allRows = true;
@@ -3846,16 +3928,10 @@ private:
                     //     к UIDataStore_TdStringList (в профиль ничего не публикует). Не удалось — строка остаётся на штатном
                     //     списке (0/1 = Off/On по индексу), а угол снапа (длинный список) скрывается.
                     if ((neutralized & (unsigned)mevr::NativeVrNeutralize::Unbound) != 0) {
-                        const uint32_t store = FindStringListStore(eng);
-                        std::string rebound;
-                        for (int i = 0; i < mevr::kNativeVrRowCount; ++i) {
-                            const auto& spec = mevr::kNativeVrRows[i];
-                            if (spec.kind != mevr::NativeVrRowKind::Choice) continue;
-                            std::string why = store ? "" : "хранилище UIDataStore_TdStringList не найдено";
-                            choiceOk[i] = store && RebindChoiceRow(eng, store, rows[i], spec, &why);
-                            rebound += std::string(spec.stock) + (choiceOk[i] ? ":ok " : (":НЕТ(" + why + ") "));
-                        }
-                        MevrGameLog("[vr-settings] списки значений: %s", rebound.c_str());
+                        listStore = FindStringListStore(eng);
+                        std::string why = listStore ? "" : "хранилище UIDataStore_TdStringList не найдено";
+                        choiceOk[mevr::kNativeVrSlotCategory] = listStore && RebindChoiceRow(eng, listStore, rows[mevr::kNativeVrSlotCategory], mevr::kNativeVrCategorySpec, &why);
+                        MevrGameLog("[vr-settings] список категорий: %s", choiceOk[mevr::kNativeVrSlotCategory] ? "ok" : ("НЕТ(" + why + ")").c_str());
                     }
                     // 6) Reset в ButtonBar (индекс 2, OptionMenu.uc:120-130): DoReset пишет профиль мимо OptionObjects
                     const int oBB = rf.PropOffset(rf.ClassOf(vrScene), "ButtonBar");
@@ -3878,8 +3954,10 @@ private:
                 }
                 prepared = true;
             }
-            if (prepared && !abandoned && mevr::NativeVrNeutralizedEnough(neutralized) && proto.OwnsScene())
+            if (prepared && !abandoned && mevr::NativeVrNeutralizedEnough(neutralized) && proto.OwnsScene()) {
+                for (int i = 0; i < mevr::kNativeVrValueCount; ++i) values[i] = proto.Values()[i];   // пункты других страниц — как были
                 for (int i = 0; i < mevr::kNativeVrValueCount; ++i) { double v = 0; if (readRowValue(i, &v)) values[i] = v; }
+            }
         }
         bool ready = prepared && mevr::NativeVrNeutralizedEnough(neutralized);
         for (const auto r : rows) ready = ready && r != 0;
@@ -3893,75 +3971,99 @@ private:
             WriteFlagFileAtomic(L"\\MeVR\\nativevr.set", s.c_str());
             return s;
         };
-        // Зависимые строки (core: NativeVrRowEnabled); скрытую строку угла (список не подменился) не трогаем
+        // Зависимые пункты (core: NativeVrRowEnabled): скорость — только при Smooth, угол — только при Snap
         auto applyEnabled = [&](double turnSmooth) {
-            for (int i = 0; i < mevr::kNativeVrRowCount; ++i) {
-                if (i != 2 && i != 3) continue;
-                const auto& spec = mevr::kNativeVrRows[i];
-                if (spec.kind == mevr::NativeVrRowKind::Choice && !choiceOk[i] && spec.choiceCount > 2) continue;
-                CallNamed(eng, rows[i], "SetEnabled", {{"bEnabled", mevr::NativeVrRowEnabled(i, turnSmooth) ? 1u : 0u, 4}});
+            for (int slot = 0; slot < mevr::kNativeVrRowCount; ++slot) {
+                const int item = mevr::NativeVrPageItem(page, slot);
+                if (item < 0 || !choiceOk[slot]) continue;
+                CallNamed(eng, rows[slot], "SetEnabled", {{"bEnabled", mevr::NativeVrRowEnabled(item, turnSmooth) ? 1u : 0u, 4}});
             }
+        };
+        // 07.12 страница-категория: строки перепривязываются под пункты страницы (подпись, список, значение), лишние скрываются,
+        // Y-места раздаются по видимому порядку, навигация вверх/вниз — по нему же (по кругу). Возвращает число готовых строк.
+        auto applyPage = [&](int pg, const double (&v)[mevr::kNativeVrValueCount]) {
+            page = mevr::NativeVrClampPage(pg);
+            const uint32_t focusLabelClass = rf.FindClass("TdUIFocusLabel"), labelClass = rf.FindClass("UILabel");
+            auto caption = [&](uint32_t row, const wchar_t* text) {
+                uint32_t label = 0;
+                ForNativeWidgetChildren(eng, row, [&](uint32_t c) {
+                    if (!label && ((focusLabelClass && rf.IsA(rf.ClassOf(c), focusLabelClass)) || (labelClass && rf.IsA(rf.ClassOf(c), labelClass)))) label = c;
+                });
+                return label && CallNamedWide(eng, label, "SetDataStoreBinding", mevr::kDataStoreBindingParam, text);
+            };
+            int nReady = 0, captions = 0; std::string why;
+            for (int slot = 0; slot < mevr::kNativeVrRowCount; ++slot) {
+                if (slot == mevr::kNativeVrSlotCategory) {
+                    if (caption(rows[slot], mevr::kNativeVrCategorySpec.caption)) ++captions;
+                    if (choiceOk[slot] && CallNamed(eng, rows[slot], "SetCurrentIndex", {{"NewIndex", (uint32_t)page, 4}})) ++nReady;
+                    continue;
+                }
+                const int item = mevr::NativeVrPageItem(page, slot);
+                choiceOk[slot] = false;
+                if (item >= 0) {
+                    const auto& spec = mevr::kNativeVrRows[item];
+                    bool ok = false;
+                    if (spec.kind == mevr::NativeVrRowKind::Choice) {
+                        std::string w;
+                        ok = listStore && RebindChoiceRow(eng, listStore, rows[slot], spec, &w) &&
+                             CallNamed(eng, rows[slot], "SetCurrentIndex", {{"NewIndex", (uint32_t)mevr::NativeVrChoiceIndexOf(spec, v[item]), 4}});
+                        if (!ok) why += std::string(spec.key) + ":" + (w.empty() ? "SetCurrentIndex" : w) + " ";
+                    } else {
+                        float cur = 0, lo = 0, hi = 0, nudge = 0;
+                        ok = sliderRange(rows[slot], &cur, &lo, &hi, &nudge) && SetNativeSlider(eng, rows[slot], (float)mevr::NativeVrSliderSetPoint(spec, v[item], lo, hi, nudge));
+                        if (!ok) why += std::string(spec.key) + ":slider ";
+                    }
+                    if (ok) {
+                        choiceOk[slot] = true; ++nReady;
+                        if (caption(rows[slot], spec.caption)) ++captions;
+                        CallNamed(eng, rows[slot], "SetVisibility", {{"bIsVisible", 1, 4}});
+                        CallNamed(eng, rows[slot], "SetEnabled", {{"bEnabled", 1, 4}});
+                        continue;
+                    }
+                }
+                CallNamed(eng, rows[slot], "SetEnabled", {{"bEnabled", 0, 4}});   // пусто на странице или не перепривязалась: строку не показываем и не читаем
+                CallNamed(eng, rows[slot], "SetVisibility", {{"bIsVisible", 0, 4}});
+            }
+            int order[mevr::kNativeVrRowCount]; const int n = mevr::NativeVrVisibleOrder(page, order);
+            int moved = 0, nav = 0;
+            if (slotYOk) {   // видимые — на верхние места по порядку страницы, скрытые — на оставшиеся
+                bool used[mevr::kNativeVrRowCount] = {}; int k = 0;
+                auto place = [&](int slot) { uint32_t bits; std::memcpy(&bits, &slotY[k++], 4); used[slot] = true;
+                    if (CallNamed(eng, rows[slot], "SetPosition", {{"NewValue", bits, 4}, {"Face", 1, 1}, {"InputType", 1, 1}})) ++moved; };
+                for (int j = 0; j < n; ++j) place(order[j]);
+                for (int slot = 0; slot < mevr::kNativeVrRowCount; ++slot) if (!used[slot]) place(slot);
+            }
+            for (int j = 0; j < n; ++j) {   // UIObject.SetForcedNavigationTarget(Face, NavTarget): 1 = UIFACE_Top, 3 = UIFACE_Bottom
+                const int sl = order[j], up = mevr::NativeVrNavNeighbor(page, sl, false), dn = mevr::NativeVrNavNeighbor(page, sl, true);
+                if (up >= 0 && CallNamed(eng, rows[sl], "SetForcedNavigationTarget", {{"Face", 1, 1}, {"NavTarget", rows[up], 4}})) ++nav;
+                if (dn >= 0 && CallNamed(eng, rows[sl], "SetForcedNavigationTarget", {{"Face", 3, 1}, {"NavTarget", rows[dn], 4}})) ++nav;
+            }
+            const bool upd = CallNamed(eng, vrScene, "RequestSceneUpdate", {{"bDockingStackChanged", 1, 4}, {"bScenePositionsUpdated", 1, 4}, {"bNavLinksUpdated", 1, 4}, {"bWidgetStylesUpdated", 0, 4}});
+            for (int r = 0; r < mevr::kNativeVrRowCount; ++r) CallNamed(eng, rows[r], "RefreshPosition", {});
+            applyEnabled(v[0]);
+            focusedRow = 0;   // описание перепишется на ближайшем такте
+            MevrGameLog("[vr-settings] страница %d (%ls): строк готово=%d/%d подписи=%d места=%d/4 навигация=%d/%d пересчёт=%d%s%s", page,
+                        mevr::kNativeVrPages[page].name, nReady, n, captions, moved, nav, 2 * n, (int)upd, why.empty() ? "" : " отказ: ", why.c_str());
+            return nReady;
         };
         switch (act) {
         case mevr::NativeVrScreenProto::Act::Setup: {
-            int captions = 0, set = 0, wantSet = 0;
-            {   // 30.11 (решение пользователя): порядок строк «Настройки VR» — Roll сверху, слайдер скорости поворота в самом низу, остальные в прежнем порядке.
-                // Было сверху вниз (замер [native-vr-pos]): SensitivitySlider, InvertAxis(Roll), ControllerConf(Snap angle), Vibration(Turning). Стало: Roll, Snap angle, Turning, Slider.
-                // Сдвиг по кругу: верхняя Y-позиция каждой строки = Y строки, стоящей на пункт выше (Position.Value[1], пиксели, EVALPOS_PixelOwner=1; Face TOP=1).
-                const int order[4] = {1, 3, 0, 2};   // индексы kNativeVrRows сверху вниз после перестановки
-                float top[4] = {}; bool okRead = true;
-                for (int i = 0; i < mevr::kNativeVrRowCount && i < 4; ++i) {
+            int set = 0, wantSet = 0;
+            {   // 30.11 порядок строк (решение пользователя) -> 07.12 страницы: Y-места 4 строк (Position.Value[1], пиксели, EVALPOS_PixelOwner=1; Face TOP=1)
+                // замеряются один раз за открытие и сортируются сверху вниз; applyPage раздаёт их по видимому порядку страницы
+                // (Category сверху, затем пункты страницы, скрытые — вниз). Сортировка идемпотентна при повторном открытии.
+                bool okRead = true;
+                for (int i = 0; i < mevr::kNativeVrRowCount; ++i) {
                     const uint32_t rc = rf.ClassOf(rows[i]); const int oP = rc ? rf.PropOffset(rc, "Position") : -1;
-                    if (!rows[i] || oP < 0 || !rf.ReadBytes(rows[i] + oP + 4, &top[i], 4) || !(top[i] > 0.f)) okRead = false;
+                    if (!rows[i] || oP < 0 || !rf.ReadBytes(rows[i] + oP + 4, &slotY[i], 4) || !(slotY[i] > 0.f)) okRead = false;
                 }
-                if (okRead && mevr::kNativeVrRowCount == 4) {
-                    float sorted[4] = {top[0], top[1], top[2], top[3]}; std::sort(sorted, sorted + 4);   // четыре «места» сверху вниз; сортировка — идемпотентно при повторном открытии экрана
-                    int moved = 0; float tmp[4];
-                    for (int k = 0; k < 4; ++k) {
-                        const int r = order[k]; uint32_t bits; const float y = sorted[k]; std::memcpy(&bits, &y, 4);
-                        if (CallNamed(eng, rows[r], "SetPosition", {{"NewValue", bits, 4}, {"Face", 1, 1}, {"InputType", 1, 1}})) ++moved;
-                        const uint32_t rc = rf.ClassOf(rows[r]); const int oP = rc ? rf.PropOffset(rc, "Position") : -1; tmp[r] = 0; if (oP >= 0) rf.ReadBytes(rows[r] + oP + 4, &tmp[r], 4);
-                    }
-                    {   // SetPosition меняет только свойство; раскладку пересчитывает сцена — просим пересчёт (имена кандидатов: логируем, какой сработал)
-                        int rq = 0; const bool a1 = CallNamed(eng, vrScene, "RequestSceneUpdate", {{"bDockingStackChanged", 1, 4}, {"bScenePositionsUpdated", 1, 4}, {"bNavLinksUpdated", 0, 4}, {"bWidgetStylesUpdated", 0, 4}});
-                        const bool a2 = CallNamed(eng, panel, "RequestSceneUpdate", {{"bDockingStackChanged", 1, 4}, {"bScenePositionsUpdated", 1, 4}});
-                        for (int r = 0; r < 4; ++r) if (CallNamed(eng, rows[r], "RefreshPosition", {})) ++rq;
-                        const bool a3 = CallNamed(eng, panel, "RefreshPosition", {});
-                        MevrGameLog("[native-vr-order] пересчёт раскладки: scene.RequestSceneUpdate=%d panel.RequestSceneUpdate=%d RefreshPosition(rows)=%d panel=%d", (int)a1, (int)a2, rq, (int)a3);
-                    }
-                    MevrGameLog("[native-vr-order] SetPosition ok=%d/4; Y после: Turning=%.1f Roll=%.1f Snap=%.1f Slider=%.1f (хотим Roll<Snap<Turning<Slider)", moved, tmp[0], tmp[1], tmp[3], tmp[2]);
-                } else MevrGameLog("[native-vr-order] Position строк не прочитан, порядок не менялся");
+                if (okRead) std::sort(slotY, slotY + mevr::kNativeVrRowCount);
+                slotYOk = okRead;
+                if (!okRead) MevrGameLog("[native-vr-order] Position строк не прочитан, порядок не меняется");
             }
-            for (int i = 0; i < mevr::kNativeVrRowCount; ++i) {
-                const auto& spec = mevr::kNativeVrRows[i];
-                if (spec.kind == mevr::NativeVrRowKind::Hide || (spec.kind == mevr::NativeVrRowKind::Choice && !choiceOk[i] && spec.choiceCount > 2)) {
-                    CallNamed(eng, rows[i], "SetEnabled", {{"bEnabled", 0, 4}});
-                    CallNamed(eng, rows[i], "SetVisibility", {{"bIsVisible", 0, 4}});
-                    continue;
-                }
-                ++wantSet;
-                // подпись — дочерний TdUIFocusLabel строки (TdUIScene_SubMenu.uc:13-37), не привязка самой строки
-                const uint32_t focusLabelClass = rf.FindClass("TdUIFocusLabel"), labelClass = rf.FindClass("UILabel");
-                uint32_t label = 0;
-                ForNativeWidgetChildren(eng, rows[i], [&](uint32_t c) {
-                    if (!label && ((focusLabelClass && rf.IsA(rf.ClassOf(c), focusLabelClass)) || (labelClass && rf.IsA(rf.ClassOf(c), labelClass)))) label = c;
-                });
-                if (label && CallNamedWide(eng, label, "SetDataStoreBinding", mevr::kDataStoreBindingParam, spec.caption)) ++captions;
-                const double v = proto.Values()[i];
-                if (spec.kind == mevr::NativeVrRowKind::Toggle) {
-                    if (CallNamed(eng, rows[i], "SetCurrentIndex", {{"NewIndex", (uint32_t)(v > 0.5 ? 1 : 0), 4}})) ++set;
-                } else if (spec.kind == mevr::NativeVrRowKind::Choice) {
-                    if (CallNamed(eng, rows[i], "SetCurrentIndex", {{"NewIndex", (uint32_t)mevr::NativeVrChoiceIndexOf(spec, v), 4}})) ++set;
-                } else {
-                    float cur = 0, lo = 0, hi = 0, nudge = 0;
-                    if (sliderRange(rows[i], &cur, &lo, &hi, &nudge)) {
-                        // точка на сетке штатного слайдера (21:38: целый шаг дал 3.0 при запрошенных 3.45 -> «2/3»)
-                        const float want = (float)mevr::NativeVrSliderSetPoint(spec, v, lo, hi, nudge);
-                        if (SetNativeSlider(eng, rows[i], want)) ++set;
-                        MevrGameLog("[vr-settings] слайдер: диапазон %.3f..%.3f шаг %.3f, было %.3f, ставим %.3f (speed=%g)", lo, hi, nudge, cur, want, v);
-                    }
-                }
-            }
+            {   int order[mevr::kNativeVrRowCount]; wantSet = mevr::NativeVrVisibleOrder(0, order); }
+            set = choiceOk[mevr::kNativeVrSlotCategory] ? applyPage(0, proto.Values()) : 0;   // без списка категорий страницы не переключить
+            if (std::getenv("MEVR_VRSETTINGS_INV")) LogVrSettingsInventory(eng, vrScene);   // 07.12: [vr-settings-inv] для будущей подложки, по умолчанию выкл.
             // Заголовок и картинка геймпада (ControlsSettings.uc:9-12): заголовок — VR Settings, панель геймпада прячем
             uint32_t obj = 0; int o = -1;
             const bool titleOk = (o = rf.PropOffset(rf.ClassOf(vrScene), "TitleLabel")) >= 0 && rf.U32(vrScene + o, &obj) && obj &&
@@ -3993,10 +4095,10 @@ private:
                 descLabel = mevr::FindNativePanelInTree(t, vrScene, "DescriptionLabel", 6, budget);
             }
             uint64_t focused = 0;
-            const bool focusOk = CallNamed(eng, panel, "SetFocusToChild", {{"ChildToFocus", rows[0], 4}}, &focused) && focused != 0;
+            const bool focusOk = CallNamed(eng, panel, "SetFocusToChild", {{"ChildToFocus", rows[mevr::kNativeVrSlotCategory], 4}}, &focused) && focused != 0;
             applyEnabled(proto.Values()[0]);
-            MevrGameLog("[vr-settings] setup: подписи=%d значения=%d/%d (smooth=%g rollSpin=%g speed=%g snapAngle=%g) заголовок=%d фокус=%d описание=%d панель=%s",
-                        captions, set, wantSet, proto.Values()[0], proto.Values()[1], proto.Values()[2], proto.Values()[3], (int)titleOk, (int)focusOk, (int)(descLabel != 0), panelSrc);
+            MevrGameLog("[vr-settings] setup: строки страницы=%d/%d (%s) заголовок=%d фокус=%d описание=%d панель=%s",
+                        set, wantSet, mevr::NativeVrValuesText(proto.Values()).c_str(), (int)titleOk, (int)focusOk, (int)(descLabel != 0), panelSrc);
             if (set < wantSet) {
                 // строки показывают стоковые значения, а не наши: следующий такт принял бы их за выбор игрока и
                 // перезаписал наши ключи. Закрываем штатно, без сигнала (закрытие без бокса = Finished, не Mirror).
@@ -4009,17 +4111,14 @@ private:
             const std::string s = signal(proto.Values());
             CallNamed(eng, vrScene, "OnChange", {});   // штатный bChanged=true: Accept (A/Enter) заработает
             applyEnabled(proto.Values()[0]);           // скорость — только для Smooth, угол — только для Snap
-            MevrGameLog("[vr-settings] применено: smooth=%g rollSpin=%g speed=%g snapAngle=%g, сигнал хосту записан",
-                        proto.Values()[0], proto.Values()[1], proto.Values()[2], proto.Values()[3]);
+            MevrGameLog("[vr-settings] применено: %s, сигнал хосту записан", mevr::NativeVrValuesText(proto.Values()).c_str());
             break; }
         case mevr::NativeVrScreenProto::Act::Revert:
             signal(proto.Values());   // Values() уже откачены к открытию
-            MevrGameLog("[vr-settings] отмена (WillNotSave): возврат smooth=%g rollSpin=%g speed=%g, сигнал хосту записан",
-                        proto.Values()[0], proto.Values()[1], proto.Values()[2]);
+            MevrGameLog("[vr-settings] отмена (WillNotSave): возврат %s, сигнал хосту записан", mevr::NativeVrValuesText(proto.Values()).c_str());
             break;
         case mevr::NativeVrScreenProto::Act::Finished:
-            MevrGameLog("[vr-settings] закрытие сцены: значения остаются (smooth=%g rollSpin=%g speed=%g)",
-                        proto.Values()[0], proto.Values()[1], proto.Values()[2]);
+            MevrGameLog("[vr-settings] закрытие сцены: значения остаются (%s)", mevr::NativeVrValuesText(proto.Values()).c_str());
             break;
         case mevr::NativeVrScreenProto::Act::Blocked: {
             // Тестовую плашку пользователь отверг (26.11): сцену закрываем штатно, хост-оверлей НЕ открываем.
@@ -4029,17 +4128,28 @@ private:
             break; }
         default: break;
         }
-        // Описание под фокусом: штатный UpdateFocusLabelState пишет своё (ControlsSettings.uc:162-193) — перекрываем
-        // нашим текстом при смене фокуса и раз в ~1 с.
+        // 07.12 смена страницы: строка Category изменила индекс -> перепривязать строки (значения не меняются, сигнал не пишется).
+        // Значения со строк на этом такте уже прочитаны по старой странице и учтены proto выше.
+        if (vrScene && ready && proto.OwnsScene() && !abandoned && act != mevr::NativeVrScreenProto::Act::Setup && choiceOk[mevr::kNativeVrSlotCategory]) {
+            uint64_t idx = 0;
+            if (CallNamed(eng, rows[mevr::kNativeVrSlotCategory], "GetCurrentIndex", {}, &idx)) {
+                const int want = mevr::NativeVrClampPage((int)(int32_t)idx);
+                if (want != page) applyPage(want, proto.Values());
+            }
+        }
+        // Описание под фокусом: штатный UpdateFocusLabelState пишет своё (ControlsSettings.uc:162-193; для InvertAxisOption — это строка
+        // Category — стоковый текст инверсии при каждом входе фокуса) — перекрываем нашим текстом при смене фокуса, на строке Category
+        // каждый такт (250 мс), на остальных раз в ~1 с.
         if (vrScene && ready && proto.OwnsScene() && descLabel) {
             static uint64_t lastDesc = 0;
-            uint32_t now = 0;
-            for (int i = 0; i < mevr::kNativeVrValueCount; ++i) { uint64_t f = 0; if (CallNamed(eng, rows[i], "IsFocused", {}, &f) && f) now = rows[i]; }
+            uint32_t now = 0; int nowSlot = -1;
+            for (int i = 0; i < mevr::kNativeVrRowCount; ++i) { uint64_t f = 0; if (CallNamed(eng, rows[i], "IsFocused", {}, &f) && f) { now = rows[i]; nowSlot = i; } }
             const uint64_t t = GetTickCount64();
-            if (now && (now != focusedRow || t - lastDesc >= 1000)) {
+            if (now && (now != focusedRow || nowSlot == mevr::kNativeVrSlotCategory || t - lastDesc >= 1000)) {
                 focusedRow = now; lastDesc = t;
-                for (int i = 0; i < mevr::kNativeVrValueCount; ++i)
-                    if (rows[i] == now) CallNamedWide(eng, descLabel, "SetDataStoreBinding", mevr::kDataStoreBindingParam, mevr::kNativeVrRows[i].hint);
+                const int item = mevr::NativeVrPageItem(page, nowSlot);
+                const wchar_t* hint = nowSlot == mevr::kNativeVrSlotCategory ? mevr::kNativeVrCategorySpec.hint : item >= 0 ? mevr::kNativeVrRows[item].hint : nullptr;
+                if (hint) CallNamedWide(eng, descLabel, "SetDataStoreBinding", mevr::kDataStoreBindingParam, hint);
             }
         }
         // Reset (X) обезврежен, пока экран владеет сценой: флаг-файл для хоста — X не проходит в игру
@@ -4052,6 +4162,327 @@ private:
             ownsWritten = owns;
             MevrGameLog("[vr-settings] owns-флаг %s (Reset/X обезврежен, пока сцена открыта)", owns ? "выставлен" : "снят");
         }
+    }
+    // ---- 07.12 днём: VR Settings на сцене Video (core/native_vr_settings.hpp, «VR Settings на сцене видео-настроек») ----
+    // Снимок списка UIDataStore_TdStringList.StringData[поле].Strings из памяти. EStringListData = 52 байта: Tag FName 8,
+    // ColumnHeaderText FString 12, CurrentValue FString 12, DefaultValueIndex 4, Strings TArray<FString> 12, DataProvider 4.
+    // Раскладка подтверждается сверкой длины со штатным Num(FieldName); иначе false — экран не открываем.
+    bool SnapshotStringList(EngineLink& eng, uint32_t store, uint32_t nameIdx, std::vector<std::wstring>& out) {
+        auto& rf = eng.refl(); out.clear();
+        const int off = rf.PropOffset(rf.ClassOf(store), "StringData"); if (off < 0 || !nameIdx) return false;
+        uint32_t arr[3] = {}; if (!rf.ReadBytes(store + off, arr, 12) || !arr[0] || arr[1] == 0 || arr[1] > 64) return false;
+        for (uint32_t i = 0; i < arr[1]; ++i) {
+            const uint32_t e = arr[0] + i * 52; uint32_t tag[2] = {};
+            if (!rf.ReadBytes(e, tag, 8)) return false;
+            if (tag[0] != nameIdx || tag[1] != 0) continue;
+            uint32_t st[3] = {}; if (!rf.ReadBytes(e + 36, st, 12) || st[1] > 64 || (st[1] && !st[0])) return false;
+            for (uint32_t k = 0; k < st[1]; ++k) {
+                uint32_t fs[3] = {}; if (!rf.ReadBytes(st[0] + k * 12, fs, 12) || !fs[0] || fs[1] == 0 || fs[1] > 128) return false;
+                std::wstring w(fs[1] - 1, L'\0'); if (fs[1] > 1 && !rf.ReadBytes(fs[0], w.data(), (fs[1] - 1) * 2)) return false;
+                out.push_back(w);
+            }
+            uint64_t num = 0;
+            return CallNamed(eng, store, "Num", {{"FieldName", nameIdx, 8}}, &num) && (uint32_t)num == st[1];
+        }
+        return false;
+    }
+    bool RestoreStringList(EngineLink& eng, uint32_t store, uint32_t nameIdx, const std::vector<std::wstring>& v, int curIdx) {
+        if (!CallNamed(eng, store, "Empty", {{"FieldName", nameIdx, 8}})) return false;
+        for (const auto& w : v) if (!CallNameStr(eng, store, "AddStr", "FieldName", nameIdx, "NewString", w.c_str())) return false;
+        if (curIdx >= 0) CallNamed(eng, store, "SetCurrentValueIndex", {{"FieldName", nameIdx, 8}, {"NewValueIndex", (uint32_t)curIdx, 4}});
+        uint64_t num = 0;
+        return CallNamed(eng, store, "Num", {{"FieldName", nameIdx, 8}}, &num) && (size_t)num == v.size();
+    }
+    // Экран: scene — наша сцена TdUIScene_VideoSettingsPC (открыта кнопкой VR Settings), 0 — закрыта.
+    void RunNativeVrVideo(EngineLink& eng, uint32_t scene, bool msgBoxActive, uint32_t msgBoxScene = 0) {
+        static uint32_t resetBox = 0;   // 08.12: окно подтверждения Reset, перехваченное нашей кнопкой Defaults
+        static mevr::NativeVrScreenProto proto;
+        static uint32_t lastScene = 0, store = 0, descLabel = 0, focused = 0, rowOf[mevr::kNativeVrValueCount] = {}; static uint32_t firstRow = 0, focusPanel = 0; static int focusTries = 0; static uint64_t focusT0 = 0;
+        static std::vector<uint32_t> allRows; static std::vector<float> allY;
+        static bool prepared = false, abandoned = false, ok[mevr::kNativeVrValueCount] = {};
+        struct Snap { const char* tag; uint32_t idx; std::vector<std::wstring> strings; int cur; };
+        static std::vector<Snap> snaps; static bool snapsDirty = false;
+        auto& rf = eng.refl();
+        auto restoreLists = [&](const char* why) {
+            if (!snapsDirty || !store) return;
+            int good = 0; for (const auto& sn : snaps) if (RestoreStringList(eng, store, sn.idx, sn.strings, sn.cur)) ++good;
+            MevrGameLog("[vr-video] списки Video возвращены %d/%d (%s)", good, (int)snaps.size(), why);
+            snapsDirty = false;
+        };
+        if (scene && lastScene != scene) {
+            lastScene = scene; prepared = abandoned = false; descLabel = focused = 0;
+            for (auto& r : rowOf) r = 0;
+            for (auto& o : ok) o = false;
+            allRows.clear(); allY.clear();
+        }
+        double values[mevr::kNativeVrValueCount] = {};
+        for (int i = 0; i < mevr::kNativeVrValueCount; ++i) values[i] = mevr::NativeVrLiveValue(vrTurnBase_, mevr::kNativeVrRows[i]);
+        auto sliderRange = [&](uint32_t s, float* cur, float* lo, float* hi, float* nudge) {
+            const int o = s ? rf.PropOffset(rf.ClassOf(s), "SliderValue") : -1; float f[4] = {};
+            if (o < 0 || !rf.ReadBytes(s + o, f, sizeof f)) return false;
+            *cur = f[0]; *lo = f[1]; *hi = f[2]; *nudge = f[3]; return true;
+        };
+        // bChanged = false каждый такт: Accept (A/Enter) и Save не запустят ApplyVideoSettings по нашим спискам (OptionMenu.uc:357)
+        auto lockAccept = [&]() {
+            uint32_t a = 0, m = 0, b = 0;
+            if (rf.BoolLoc(scene, rf.ClassOf(scene), "bChanged", &a, &m) && rf.U32(a, &b) && (b & m)) { b &= ~m; eng.mem().Write(a, &b, 4); }
+        };
+        if (scene && !prepared) {
+            prepared = true;
+            const uint32_t panelClass = rf.FindClass("UIPanel"), rowClass = rf.FindClass("UITdOptionButton"), sliderClass = rf.FindClass("UISlider");
+            uint32_t panel = 0; const int oSP = rf.PropOffset(rf.ClassOf(scene), "SettingsPanel");
+            if (!(oSP >= 0 && rf.U32(scene + oSP, &panel) && panel && panelClass && rf.IsA(rf.ClassOf(panel), panelClass))) panel = 0;
+            std::vector<std::pair<float, uint32_t>> buttons, sliders; std::string inv;
+            if (panel) ForNativeWidgetChildren(eng, panel, [&](uint32_t c) {
+                const bool isB = rowClass && rf.IsA(rf.ClassOf(c), rowClass), isS = sliderClass && rf.IsA(rf.ClassOf(c), sliderClass);
+                if (!isB && !isS) return;
+                float y = 0; const int oP = rf.PropOffset(rf.ClassOf(c), "Position"); if (oP >= 0) rf.ReadBytes(c + oP + 4, &y, 4);
+                (isB ? buttons : sliders).push_back({y, c}); allRows.push_back(c); allY.push_back(y);
+                char yb[24]; std::snprintf(yb, sizeof yb, "@%.3f ", y); inv += rf.ObjName(c); inv += isB ? ":o" : ":s"; inv += yb;
+            });
+            std::sort(buttons.begin(), buttons.end()); std::sort(sliders.begin(), sliders.end()); std::sort(allY.begin(), allY.end());
+            // нейтрализация: OptionObjects.Num=0, делегаты OnValueChanged=none, отвязка от datastore, Save/Defaults выключены, bChanged=false
+            int deleg = 0, unbound = 0; bool oo = false, bar = false;
+            const int oOO = rf.PropOffset(rf.ClassOf(scene), "OptionObjects");
+            if (oOO >= 0) { const uint32_t z = 0; uint32_t n = 1; eng.mem().Write(scene + oOO + 4, &z, 4); oo = rf.U32(scene + oOO + 4, &n) && n == 0; }
+            for (const auto r : allRows) {
+                const uint32_t cls = rf.ClassOf(r); const uint32_t prop = rf.FindProp(cls, "__OnValueChanged__Delegate");
+                const int off = rf.PropOffset(cls, "__OnValueChanged__Delegate"); uint32_t es = 0;
+                if (prop && off >= 0 && rf.U32(prop + 0x48, &es) && es >= 8 && es <= 16) {
+                    const unsigned char z[16] = {}; eng.mem().Write(r + off, z, es);
+                    unsigned char back[16] = {1}; if (rf.ReadBytes(r + off, back, es) && std::memcmp(back, z, es) == 0) ++deleg;
+                }
+                if (CallNamed(eng, r, "ClearBoundDataStores", {})) ++unbound;
+            }
+            {   const int oBB = rf.PropOffset(rf.ClassOf(scene), "ButtonBar"); uint32_t bb = 0;
+                // 08.12: Defaults (индекс 2) оставлен в главном меню — его окно подтверждения перехватываем и ставим умолчания пользователя
+                // (штатный DoReset сбросил бы видео); в паузе штатный OnReset сцены Video ничего не делает — там кнопка выключена.
+                // Cancel (индекс 0) подписан Back: изменения применяются сразу, отменять нечего.
+                const bool menuMap = g_menuMap.load();
+                if (oBB >= 0 && rf.U32(scene + oBB, &bb) && bb) {
+                    bar = CallNamed(eng, bb, "DisableButton", {{"ButtonIndex", 1, 4}, {"bDisable", 1, 4}}) &&
+                          (menuMap || CallNamed(eng, bb, "DisableButton", {{"ButtonIndex", 2, 4}, {"bDisable", 1, 4}}));
+                    const int oBtns = rf.PropOffset(rf.ClassOf(bb), "Buttons"); uint32_t b0 = 0;
+                    const bool back = oBtns >= 0 && rf.U32(bb + oBtns, &b0) && b0 && CallNamedWide(eng, b0, "SetDataStoreBinding", mevr::kDataStoreBindingParam, mevr::kNativeVrBackMarkup);
+                    MevrGameLog("[vr-video] кнопки: Back=%d Defaults=%s", (int)back, menuMap ? "вкл (наш сброс)" : "выкл (пауза)");
+                } }
+            lockAccept();
+            const int nRows = (int)allRows.size();
+            const bool neutral = oo && bar && deleg == nRows && unbound == nRows && buttons.size() >= 6 && !sliders.empty();
+            // снимок списков ДО подмены
+            store = FindStringListStore(eng); snaps.clear(); int snapOk = 0;
+            for (int i = 0; i < mevr::kNativeVrValueCount; ++i) {
+                const char* t = mevr::NativeVrVideoList(i); if (!t) continue;
+                const char* names[1] = {t}; uint32_t idx[1] = {}; rf.FindNameIndices(names, idx, 1);
+                Snap sn{t, idx[0], {}, -1}; uint64_t cur = 0;
+                if (store && idx[0] && SnapshotStringList(eng, store, idx[0], sn.strings)) {
+                    ++snapOk;
+                    if (CallNamed(eng, store, "GetCurrentValueIndex", {{"FieldName", idx[0], 8}}, &cur)) sn.cur = (int)(int32_t)cur;
+                }
+                snaps.push_back(sn);
+            }
+            const bool snapsAll = snapOk == (int)snaps.size() && snapOk > 0;
+            int ready = 0, want = 0, captions = 0, moved = 0, nav = 0; bool titleOk = false; int minMax = 0; float firstPad = -1.f; bool firstPadOk = false; std::string why;
+            if (neutral && snapsAll) {
+                snapsDirty = true;
+                const uint32_t focusLabelClass = rf.FindClass("TdUIFocusLabel"), labelClass = rf.FindClass("UILabel");
+                auto caption = [&](uint32_t row, const wchar_t* text) {
+                    uint32_t label = 0;
+                    ForNativeWidgetChildren(eng, row, [&](uint32_t c) {
+                        if (!label && ((focusLabelClass && rf.IsA(rf.ClassOf(c), focusLabelClass)) || (labelClass && rf.IsA(rf.ClassOf(c), labelClass)))) label = c; });
+                    return label && CallNamedWide(eng, label, "SetDataStoreBinding", mevr::kDataStoreBindingParam, text);
+                };
+                size_t nb = 0, ns = sliders.size() >= 2 ? 1 : 0; std::vector<uint32_t> visible;   // верхний слайдер (Brightness) — скрытый якорь стыковки
+                for (int k = 0; k < mevr::kNativeVrValueCount; ++k) {
+                    const int it = mevr::kNativeVrVideoOrder[k]; const auto& spec = mevr::kNativeVrRows[it]; ++want;
+                    uint32_t row = 0; bool good = false;
+                    if (spec.kind == mevr::NativeVrRowKind::Slider) {
+                        if (ns < sliders.size()) row = sliders[ns++].second;
+                        float c = 0, lo = 0, hi = 0, nu = 0;
+                        good = row && sliderRange(row, &c, &lo, &hi, &nu) && SetNativeSlider(eng, row, (float)mevr::NativeVrSliderSetPoint(spec, values[it], lo, hi, nu));
+                        if (!good) why += std::string(spec.key) + ":slider ";
+                    } else {
+                        if (nb < buttons.size()) row = buttons[nb++].second;
+                        mevr::NativeVrRowSpec vs = spec; vs.listTag = mevr::NativeVrVideoList(it); vs.fillList = true; std::string w;
+                        good = row && vs.listTag && RebindChoiceRow(eng, store, row, vs, &w) &&
+                               CallNamed(eng, row, "SetCurrentIndex", {{"NewIndex", (uint32_t)mevr::NativeVrChoiceIndexOf(spec, values[it]), 4}});
+                        if (!good) why += std::string(spec.key) + ":" + (w.empty() ? "SetCurrentIndex" : w) + " ";
+                    }
+                    if (!good) continue;
+                    rowOf[it] = row; ok[it] = true; ++ready; visible.push_back(row);
+                    if (caption(row, spec.caption)) ++captions;
+                    CallNamed(eng, row, "SetVisibility", {{"bIsVisible", 1, 4}});
+                    CallNamed(eng, row, "SetEnabled", {{"bEnabled", 1, 4}});
+                }
+                std::vector<uint32_t> hidden;
+                for (const auto r : allRows) if (std::find(visible.begin(), visible.end(), r) == visible.end()) {
+                    hidden.push_back(r);
+                    CallNamed(eng, r, "SetEnabled", {{"bEnabled", 0, 4}});
+                    CallNamed(eng, r, "SetVisibility", {{"bIsVisible", 0, 4}});
+                }
+                // 07.12 проба: строки Video пристыкованы друг к другу (SetPosition не меняет картинку, лог [vr-video] 88.078) — скрытая строка
+                // держала пустое место. Строку под скрытой пристыковываем верхом к низу ближайшей видимой строки выше (UIFACE Top=1, Bottom=3).
+                // Порядок пунктов задаём цепочкой стыковки: верхняя строка (Brightness) скрыта и служит якорем, первая видимая строка
+                // встаёт на её верх, каждая следующая — верхом к низу предыдущей (UIFACE Top=1, Bottom=3). Обработка по порядку показа
+                // не даёт циклов: строка стыкуется только к уже обработанной. Имя параметра цели в ME не подтверждено — пробуем оба.
+                // 08.12 журнал DockTargets: Brightness.Top -> MinLabel, MinLabel.Top/Bottom -> SettingsPanel.Top (отступ 0/25), MaxLabel -> MinLabel.
+                // Первая видимая строка стыкуется прямо к верху панели (не к Brightness), иначе перенос MIN/MAX к ползунку замыкает цикл
+                // MinLabel -> ползунок -> ... -> Brightness -> MinLabel (падение 0x008238c6 07.12).
+                {   uint32_t panelTop = 0;
+                    if (sliders.size() >= 2) { const int oD = rf.PropOffset(rf.ClassOf(sliders[0].second), "DockTargets"); if (oD >= 0) rf.U32(sliders[0].second + oD + 4, &panelTop); }
+                    // Отступ первой строки = прежнее расстояние верха Brightness от верха панели (RenderBounds, пиксели, до перестыковки).
+                    float padTop = -1.f;
+                    if (panelTop) { const int oR = rf.PropOffset(rf.ClassOf(sliders[0].second), "RenderBounds"), oRp = rf.PropOffset(rf.ClassOf(panelTop), "RenderBounds");
+                        float yb = 0, yp = 0; if (oR >= 0 && oRp >= 0 && rf.ReadBytes(sliders[0].second + oR + 4, &yb, 4) && rf.ReadBytes(panelTop + oRp + 4, &yp, 4)) padTop = yb - yp; }
+                    firstPad = padTop;
+                    uint32_t prev = panelTop; unsigned char prevFace = 1;
+                    auto dock = [&](uint32_t row, uint32_t target, unsigned char face) {
+                        uint64_t r = 0;
+                        if (CallNamed(eng, row, "SetDockTarget", {{"SourceFace", 1, 1}, {"Target", target, 4}, {"TargetFace", face, 1}}, &r)) return r != 0;
+                        r = 0; return CallNamed(eng, row, "SetDockTarget", {{"SourceFace", 1, 1}, {"DockTarget", target, 4}, {"TargetFace", face, 1}}, &r) && r != 0;
+                    };
+                    for (const auto row : visible) {
+                        if (prev == panelTop && panelTop && padTop >= 0.f && padTop < 400.f) {
+                            uint32_t pv = 0; std::memcpy(&pv, &padTop, 4);
+                            if (CallNamed(eng, row, "SetDockParameters", {{"SourceFace", 1, 1}, {"Target", panelTop, 4}, {"TargetFace", 1, 1}, {"PaddingValue", pv, 4}})) { ++moved; firstPadOk = true; prev = row; prevFace = 3; continue; }
+                        }
+                        if (prev && dock(row, prev, prevFace)) ++moved;
+                        prev = row; prevFace = 3;
+                    }
+                }
+                const size_t n = visible.size();
+                for (size_t j = 0; j < n; ++j) {
+                    if (CallNamed(eng, visible[j], "SetForcedNavigationTarget", {{"Face", 1, 1}, {"NavTarget", visible[(j + n - 1) % n], 4}})) ++nav;
+                    if (CallNamed(eng, visible[j], "SetForcedNavigationTarget", {{"Face", 3, 1}, {"NavTarget", visible[(j + 1) % n], 4}})) ++nav;
+                }
+                CallNamed(eng, scene, "RequestSceneUpdate", {{"bDockingStackChanged", 1, 4}, {"bPositionsChanged", 1, 4}, {"bNavLinksOutdated", 1, 4}, {"bWidgetStylesChanged", 0, 4}});
+                for (const auto r : allRows) CallNamed(eng, r, "RefreshPosition", {});
+                {   mevr::NativeTreeAccess t; const uint32_t screenClass = rf.FindClass("UIScreenObject");
+                    t.children = [&](uint32_t x) { std::vector<uint32_t> v; ForNativeWidgetChildren(eng, x, [&](uint32_t c) { v.push_back(c); }); return v; };
+                    t.name = [&](uint32_t x) { return rf.ObjName(x); };
+                    t.isPanel = [](uint32_t) { return true; };
+                    t.isScreenObject = [&](uint32_t x) { return screenClass && rf.IsA(rf.ClassOf(x), screenClass); };
+                    unsigned budget = 256; descLabel = mevr::FindNativePanelInTree(t, scene, "DescriptionLabel", 6, budget);
+                    budget = 256; const uint32_t title = mevr::FindNativePanelInTree(t, scene, "TitleLabel", 6, budget);   // у сцены Video это ребёнок, не свойство
+                        titleOk = title && CallNamedWide(eng, title, "SetDataStoreBinding", mevr::kDataStoreBindingParam, mevr::kNativeVrTitle);
+                    // MIN/MAX пристыкованы к верхнему слайдеру (теперь скрытый якорь) — переносим к видимому слайдеру пункта скорости.
+                    const uint32_t sl = ok[2] ? rowOf[2] : 0;
+                    // 07.12 проба: стыковка MIN/MAX к ползунку уронила игру (0x008238c6) — вероятно цикл стыковки (ползунок стыкуется к подписям).
+                    // Журнал целей стыковки (DockTargets: 4 цели после OwnerWidget) — только с MEVR_VRSETTINGS_INV.
+                    auto dumpDock = [&](uint32_t w, const char* nm) {
+                        const int oD = w ? rf.PropOffset(rf.ClassOf(w), "DockTargets") : -1; if (oD < 0) return;
+                        uint32_t d[12] = {}; rf.ReadBytes(w + oD, d, sizeof d); std::string s;
+                        for (int q = 0; q < 12; ++q) { char tmp[96]; const std::string on = (d[q] > 0x10000 && q >= 1 && q <= 4) ? rf.ObjName(d[q]) : std::string();
+                            std::snprintf(tmp, sizeof tmp, " %08X%s%s", d[q], on.empty() ? "" : "=", on.c_str()); s += tmp; }
+                        MevrGameLog("[vr-video] dock %s(%s):%s", nm, rf.ObjName(w).c_str(), s.c_str());
+                    };
+                    if (std::getenv("MEVR_VRSETTINGS_INV")) {
+                        for (const auto& sv : sliders) dumpDock(sv.second, "slider");
+                        for (const char* nm : {"MinLabel", "MaxLabel"}) { budget = 256; dumpDock(mevr::FindNativePanelInTree(t, scene, nm, 6, budget), nm); } }
+                    // MinLabel: верх и низ — к верху видимого ползунка (отступы 0/25 сохраняются); MaxLabel сам следует за MinLabel.
+                    {   budget = 256; const uint32_t lab = sl ? mevr::FindNativePanelInTree(t, scene, "MinLabel", 6, budget) : 0;
+                        uint64_t r1 = 0, r2 = 0;
+                        // Подпись на 12 px выше верха ползунка (высота 25 сохраняется), иначе линия ползунка перечёркивает MIN/MAX (снимок 08.12).
+                        const float up = -12.f, dn = 13.f; uint32_t pu = 0, pd = 0; std::memcpy(&pu, &up, 4); std::memcpy(&pd, &dn, 4);
+                        if (lab && CallNamed(eng, lab, "SetDockParameters", {{"SourceFace", 1, 1}, {"Target", sl, 4}, {"TargetFace", 1, 1}, {"PaddingValue", pu, 4}}) &&
+                            CallNamed(eng, lab, "SetDockParameters", {{"SourceFace", 3, 1}, {"Target", sl, 4}, {"TargetFace", 1, 1}, {"PaddingValue", pd, 4}})) minMax = 1;
+                        (void)r1; (void)r2;
+                    }
+                    if (std::getenv("MEVR_VRSETTINGS_INV")) { budget = 256; dumpDock(mevr::FindNativePanelInTree(t, scene, "MinLabel", 6, budget), "MinLabel-after"); } }
+                if (!visible.empty() && panel) CallNamed(eng, panel, "SetFocusToChild", {{"ChildToFocus", visible[0], 4}});
+                firstRow = visible.empty() ? 0 : visible[0]; focusTries = 0; focusT0 = GetTickCount64(); focusPanel = panel;
+                if (std::getenv("MEVR_VRSETTINGS_INV")) LogVrSettingsInventory(eng, scene);
+            }
+            MevrGameLog("[vr-video] setup: строки=[%s] OptionObjects=%d делегаты=%d отвязка=%d/%d Save/Defaults=%d; списки снято=%d/%d; пунктов=%d/%d подписи=%d перестыковка=%d навигация=%d описание=%d заголовок=%d min/max=%d отступ=%.1f/%d%s%s",
+                        inv.c_str(), (int)oo, deleg, unbound, nRows, (int)bar, snapOk, (int)snaps.size(), ready, want, captions, moved, nav, (int)(descLabel != 0), (int)titleOk, minMax, firstPad, (int)firstPadOk,
+                        why.empty() ? "" : " отказ: ", why.c_str());
+            if (!(neutral && snapsAll) || ready < want) {
+                // 08.12: сбой больше не навсегда — прежний экран на Controls пользователь видел «старым меню»; следующий заход
+                // снова пробует Video (после двух сбоев подряд — прежний экран, чтобы не зациклиться на закрытии).
+                abandoned = true; restoreLists("setup неполный"); vrVideoFailed_ = ++vrVideoFailStreak_ >= 2;
+                const bool closed = CallNamed(eng, scene, "OnCloseScene", {});
+                MevrGameLog("[vr-video] экран не готов — сцена закрыта=%d, наши ключи и видео-настройки не тронуты", (int)closed);
+            } else vrVideoFailStreak_ = 0;
+        }
+        const bool ready = scene && prepared && !abandoned;
+        if (ready) {
+            lockAccept();
+            for (int i = 0; i < mevr::kNativeVrValueCount; ++i) {
+                if (!ok[i] || !rowOf[i]) continue;
+                const auto& spec = mevr::kNativeVrRows[i];
+                if (spec.kind == mevr::NativeVrRowKind::Slider) {
+                    float c = 0, lo = 0, hi = 0, nu = 0;
+                    if (sliderRange(rowOf[i], &c, &lo, &hi, &nu)) values[i] = mevr::NativeVrFromSlider(spec, c, lo, hi);
+                } else {
+                    uint64_t idx = 0;
+                    if (CallNamed(eng, rowOf[i], "GetCurrentIndex", {}, &idx)) values[i] = mevr::NativeVrFromChoiceIndex(spec, (int)(int32_t)idx);
+                }
+            }
+        }
+        if (ready && msgBoxScene && g_menuMap.load() && msgBoxScene != resetBox) {
+            // 08.12 Defaults: на нашем экране окно сообщения появляется только от Reset (Accept заперт, bChanged=false — WillNotSave нет).
+            // Сначала отвязываем OnSelection (подтверждение не дойдёт до DoReset), закрываем окно и ставим строкам умолчания пользователя;
+            // следующий такт прочтёт их со строк и сохранит обычным Mirror.
+            resetBox = msgBoxScene;
+            const uint32_t mc = rf.ClassOf(msgBoxScene); const uint32_t prop = rf.FindProp(mc, "__OnSelection__Delegate");
+            const int off = rf.PropOffset(mc, "__OnSelection__Delegate"); uint32_t es = 0; bool unhooked = false;
+            if (prop && off >= 0 && rf.U32(prop + 0x48, &es) && es >= 8 && es <= 16) {
+                const unsigned char z[16] = {}; eng.mem().Write(msgBoxScene + off, z, es);
+                unsigned char back[16] = {1}; unhooked = rf.ReadBytes(msgBoxScene + off, back, es) && std::memcmp(back, z, es) == 0;
+            }
+            bool closed = false, set = true;
+            if (unhooked) {
+                closed = CallNamed(eng, msgBoxScene, "Close", {{"bOverrideTimeDelay", 1, 4}}) || CallNamed(eng, msgBoxScene, "OnCloseScene", {});
+                for (int i = 0; i < mevr::kNativeVrValueCount; ++i) {
+                    if (!ok[i] || !rowOf[i]) continue;
+                    const auto& spec = mevr::kNativeVrRows[i]; const double d = mevr::kNativeVrUserDefaults[i];
+                    if (spec.kind == mevr::NativeVrRowKind::Slider) { float c = 0, lo = 0, hi = 0, nu = 0;
+                        set = sliderRange(rowOf[i], &c, &lo, &hi, &nu) && SetNativeSlider(eng, rowOf[i], (float)mevr::NativeVrSliderSetPoint(spec, d, lo, hi, nu)) && set; }
+                    else set = CallNamed(eng, rowOf[i], "SetCurrentIndex", {{"NewIndex", (uint32_t)mevr::NativeVrChoiceIndexOf(spec, d), 4}}) && set;
+                }
+            }
+            MevrGameLog("[vr-video] Defaults: окно отвязано=%d закрыто=%d строки=%d (умолчания пользователя)", (int)unhooked, (int)closed, (int)(unhooked && set));
+        }
+        if (!msgBoxScene) resetBox = 0;
+        if (msgBoxScene && msgBoxScene == resetBox) msgBoxActive = false;   // наше окно Reset — не WillNotSave, отката на закрытии не будет
+        mevr::NativeVrScreenProto::Tick tick{scene != 0 && !abandoned, msgBoxActive, ready, {}};
+        for (int i = 0; i < mevr::kNativeVrValueCount; ++i) tick.values[i] = values[i];
+        if (!scene) { lastScene = 0; restoreLists("сцена закрыта"); }
+        const auto act = proto.Step(tick);
+        auto applyEnabled = [&](double turnSmooth) {
+            for (int i = 0; i < mevr::kNativeVrValueCount; ++i)
+                if (ok[i] && rowOf[i]) CallNamed(eng, rowOf[i], "SetEnabled", {{"bEnabled", mevr::NativeVrRowEnabled(i, turnSmooth) ? 1u : 0u, 4}});
+        };
+        if (act == mevr::NativeVrScreenProto::Act::Setup) {
+            applyEnabled(proto.Values()[0]);
+            MevrGameLog("[vr-video] открыт: %s", mevr::NativeVrValuesText(proto.Values()).c_str());
+        }
+        if (act == mevr::NativeVrScreenProto::Act::Mirror || act == mevr::NativeVrScreenProto::Act::Revert) {
+            const std::string s = mevr::NativeVrSignal(proto.Values());
+            if (core_) core_->ApplyTurnProfile(vrTurnBase_ + s);   // turn.* — сразу; прочее — после записи хоста (≤1 с)
+            WriteFlagFileAtomic(L"\\MeVR\\nativevr.set", s.c_str());
+            applyEnabled(proto.Values()[0]);
+            MevrGameLog("[vr-video] применено и сохранено: %s", mevr::NativeVrValuesText(proto.Values()).c_str());
+        }
+        if (act == mevr::NativeVrScreenProto::Act::Finished) MevrGameLog("[vr-video] закрыт: %s", mevr::NativeVrValuesText(proto.Values()).c_str());
+        if (ready && descLabel) {   // описание пункта под фокусом: обработчик сцены пишет стоковое — перекрываем при смене фокуса и раз в ~1 с
+            static uint64_t lastDesc = 0; uint32_t now = 0; int item = -1;
+            for (int i = 0; i < mevr::kNativeVrValueCount; ++i) { uint64_t f = 0; if (ok[i] && CallNamed(eng, rowOf[i], "IsFocused", {}, &f) && f) { now = rowOf[i]; item = i; } }
+            const uint64_t t = GetTickCount64();
+            // Фокус при открытии ставит сама сцена (после нашего setup) — переводим на первый пункт, не больше 3 попыток.
+            // Окно 2 с от setup (сцена может назначить свой фокус позже нас); как только первый пункт в фокусе — больше не трогаем.
+            if (now && firstRow && focusTries >= 0) {
+                if (now == firstRow) focusTries = -1;
+                else if (t - focusT0 < 2000) { ++focusTries; if (!focusPanel || !CallNamed(eng, focusPanel, "SetFocusToChild", {{"ChildToFocus", firstRow, 4}})) CallNamed(eng, firstRow, "SetFocus", {{"Sender", 0, 4}}); }
+                else { MevrGameLog("[vr-video] фокус на первый пункт не встал (%d попыток)", focusTries); focusTries = -1; } }
+            if (now && item >= 0 && (now != focused || t - lastDesc >= 1000)) {
+                focused = now; lastDesc = t;
+                const std::wstring h = std::wstring(mevr::kNativeVrRows[item].hint) + L" " + mevr::kNativeVrVideoSaveHint;
+                CallNamedWide(eng, descLabel, "SetDataStoreBinding", mevr::kDataStoreBindingParam, h.c_str());
+            }
+        }
+        static bool ownsWritten = false; const bool owns = proto.OwnsScene();
+        if (owns != ownsWritten) { if (owns) WriteFlagFileAtomic(L"\\MeVR\\nativevr.owns", "1"); else DeleteFlagFile(L"\\MeVR\\nativevr.owns"); ownsWritten = owns; }
     }
     // Вызов с одним FString-параметром (wchar*): SetDataStoreBinding и т.п. FString = {wchar*, Num, Max}, счёт с терминатором
     // (тот же приём, что ConsoleCommand в OpenMainMenu). Тип параметра проверяем: StrProperty и ровно 12 байт.
@@ -4090,13 +4521,27 @@ private:
         return RawCall(pe, obj, fn, buf);
     }
     // Хранилище строковых списков UIDataStore_TdStringList (одно на игрока; Default__ не берём); 0 — не найдено
+    // 08.12 (лог 12:14, второй вход VR Settings: списки снято=0/6): экземпляров UIDataStore_TdStringList бывает несколько,
+    // первый по таблице объектов после закрытия сцен оказался не тем (в нём нет полей Video). Берём экземпляр, в StringData
+    // которого есть поле VSync (его заполняет сцена Video); если такого нет — прежнее поведение (первый не-Default).
     uint32_t FindStringListStore(EngineLink& eng) {
-        auto& rf = eng.refl(); const uint32_t cls = rf.FindClass("UIDataStore_TdStringList"); if (!cls) return 0;
+        auto& rf = eng.refl(); rf.Refresh(); const uint32_t cls = rf.FindClass("UIDataStore_TdStringList"); if (!cls) return 0;
+        const char* names[1] = {"VSync"}; uint32_t vs[1] = {}; rf.FindNameIndices(names, vs, 1);
+        uint32_t first = 0, withTag = 0; int count = 0;
         for (uint32_t i = 0; i < rf.NumObjects(); ++i) {
             const uint32_t ob = rf.Obj(i); if (!ob) continue; const uint32_t c = rf.ClassOf(ob);
-            if (c && rf.IsA(c, cls) && rf.ObjName(ob).rfind("Default__", 0) != 0) return ob;
+            if (!(c && rf.IsA(c, cls) && rf.ObjName(ob).rfind("Default__", 0) != 0)) continue;
+            ++count; if (!first) first = ob;
+            if (withTag || !vs[0]) continue;
+            const int off = rf.PropOffset(c, "StringData"); uint32_t arr[3] = {};
+            if (off < 0 || !rf.ReadBytes(ob + off, arr, 12) || !arr[0] || arr[1] > 64) continue;
+            for (uint32_t k = 0; k < arr[1] && !withTag; ++k) { uint32_t tag[2] = {}; if (rf.ReadBytes(arr[0] + k * 52, tag, 8) && tag[0] == vs[0] && tag[1] == 0) withTag = ob; }
         }
-        return 0;
+        static int lastCount = -1; static uint32_t lastPick = 0; const uint32_t pick = withTag ? withTag : first;
+        if (count != lastCount || pick != lastPick) {
+            MevrGameLog("[vr-video] хранилище списков: экземпляров=%d, с полем VSync=%s, выбран=%08X%s", count, withTag ? "да" : "нет", pick, (withTag && withTag != first) ? " (не первый — прежний поиск взял бы чужой)" : "");
+            lastCount = count; lastPick = pick; }
+        return pick;
     }
     // Строка-переключатель получает свой список значений (core/native_vr_settings.hpp, «27.11»): при fillList список
     // перезаписывается (Empty+AddStr, как делает Video-экран для разрешений), затем строка перевешивается на
@@ -4123,6 +4568,27 @@ private:
         if (!okSet || !okGet || (uint32_t)back != last) { *why = "индекс последнего пункта не читается обратно (список не подхвачен)"; return false; }
         return true;
     }
+    // 07.12 [vr-settings-inv] (env MEVR_VRSETTINGS_INV, по умолчанию выкл.): дети сцены Controls — класс, видимость, позиция (Value[0..1]),
+    // и есть ли у UIScreenObject функции создания/вставки виджетов (для подложки и клонирования строк, docs/research/ME_MENU_INTERNALS_2026_12_07.md).
+    void LogVrSettingsInventory(EngineLink& eng, uint32_t scene) {
+        auto& rf = eng.refl();
+        const uint32_t screenClass = rf.FindClass("UIScreenObject");
+        std::string fns;
+        for (const char* fn : {"CreateWidget", "InsertChild", "RemoveChild", "SetForcedNavigationTarget"}) { fns += fn; fns += screenClass && rf.FindFunction(screenClass, fn) ? "=1 " : "=0 "; }
+        const uint32_t sceneClass = rf.FindClass("UIScene");
+        fns += std::string("UIScene.CreateWidget=") + (sceneClass && rf.FindFunction(sceneClass, "CreateWidget") ? "1" : "0");
+        MevrGameLog("[vr-settings-inv] функции: %s; WidgetArchetype-свойство=%d", fns.c_str(), screenClass ? rf.PropOffset(screenClass, "WidgetArchetype") : -1);
+        if (!screenClass) return;
+        unsigned budget = 256; int n = 0;
+        CollectNativeWidgets(eng, scene, screenClass, 0, budget, [&](uint32_t w) {
+            const uint32_t c = rf.ClassOf(w); uint32_t a = 0, m = 0, b = 0;
+            const bool h = rf.BoolLoc(w, c, "bHidden", &a, &m) && rf.U32(a, &b) && (b & m) != 0;
+            const int oP = rf.PropOffset(c, "Position"); float pos[4] = {};
+            if (oP >= 0) rf.ReadBytes(w + oP, pos, sizeof pos);
+            if (n++ < 80) MevrGameLog("[vr-settings-inv] %s : %s %s pos=(%.0f,%.0f,%.0f,%.0f)", rf.ObjName(w).c_str(), rf.ClassName(w).c_str(), h ? "скрыт" : "виден", pos[0], pos[1], pos[2], pos[3]);
+        });
+        MevrGameLog("[vr-settings-inv] всего виджетов=%d", n);
+    }
     // Флаг-файл для хоста (тот же каталог, что FileFlag: %LOCALAPPDATA% + rel)
     static void WriteFlagFile(const wchar_t* rel, const char* content) {
         wchar_t p[MAX_PATH]; if (!GetEnvironmentVariableW(L"LOCALAPPDATA", p, MAX_PATH)) return;
@@ -4142,6 +4608,8 @@ private:
     uint32_t lastSettingsScene_ = 0;
     uint64_t lastSettingsFilter_ = 0;
     mevr::NativeVrEntryRequest vrReq_{};   // T-829798AE: один клик = один запрос, троттлинг 1 с
+    mevr::NativeButtonBarRestore buttonBarRestore_{};   // 08.12: красные подложки кнопок родных меню — когда возвращать (смена стека сцен + задержки)
+    std::string barLogSig_; unsigned barFailLogged_ = 0;
     // T-2F1C9334 (журнал MEVR_SPAWNYAW_TRACE=1, только чтение): цепь стартового курса — drive_service:253 читает ControllerYawDeg
     // в тик перехвата -> core_->step -> drive_core:!started_ выравнивает риг по obs.hx/hz, поэтому старт = Rotation контроллера,
     // не ориентация спауна. Источник нативно не доказан (декомпил TdGame без тел) — различаем pawn Rotation / контроллер /
@@ -4183,6 +4651,45 @@ private:
             (int)g.known, (unsigned)g.ignoreMove, (int)g.viewTargetPawn, g.cinematic, (int)g.menu,
             (unsigned long long)age, mevr::ControlEdgeTag(!mailGameplay, g, age, cine, nativeMove));
     }
+    // 08.12 (P3 «красные подложки кнопок пропадают в шлеме, в sim-дампах есть»): TdUIButtonBar.uc:48-67 — при подключённом к слоту 0
+    // геймпаде игра ставит SetOpacity(0) фоновым изображениям всех кнопок панели (QUIT GAME / FRIENDS в главном меню, DEFAULTS /
+    // SAVE SETTINGS / CANCEL в настройках), без геймпада — 1. Хост в шлеме подключает vpad (headset_test.ps1: --vpad; журнал хоста
+    // 07.12 18:56 «vpad: виртуальный Xbox-геймпад подключён»), хост в sim — нет (me_ctl.ps1: только --sim): это единственное различие,
+    // стерео-путь меню ни при чём (классы и частоты draw главного меню в [menu-draws] совпадают, stereo.hpp/frame_out.hpp между
+    // сборками DF8B9C93 и 259F94C8 не менялись). Игра ставит 0 в PostInitialize панели и в делегате смены контроллера
+    // (TdUIScene.uc:165), поэтому подложки возвращаем сразу после смены стека активных сцен и с задержками (mevr::NativeButtonBarRestore),
+    // а не каждый тик. Откат без пересборки: MEVR_BUTTON_BAR_BG=0.
+    void RestoreButtonBarBackgrounds(EngineLink& eng, const std::vector<uint32_t>& scenes) {
+        static const bool off = [] { const char* e = std::getenv("MEVR_BUTTON_BAR_BG"); return e && e[0] == '0'; }();
+        if (off || scenes.empty()) return;
+        auto& rf = eng.refl();
+        const uint32_t sceneCls = rf.FindClass("TdUIScene"), barCls = rf.FindClass("TdUIButtonBar"), btnCls = rf.FindClass("TdUIButtonBarButton");
+        static int oBar = -2, oButtons = -2, oBg = -2;
+        if (oBar == -2) oBar = sceneCls ? rf.PropOffset(sceneCls, "ButtonBar") : -1;
+        if (oButtons == -2) oButtons = barCls ? rf.PropOffset(barCls, "Buttons") : -1;
+        if (oBg == -2) oBg = btnCls ? rf.PropOffset(btnCls, "BackgroundImageComponent") : -1;
+        if (oBar < 0 || oButtons < 0 || oBg < 0) {
+            if (barFailLogged_++ < 2) MevrGameLog("[button-bar] подложки не восстановлены: смещения ButtonBar@%d Buttons@%d BackgroundImageComponent@%d", oBar, oButtons, oBg);
+            return;
+        }
+        auto alive = [&](uint32_t o) { uint32_t i = 0; return o && rf.U32(o + 4, &i) && rf.Obj(i) == o; };
+        float one = 1.f; uint32_t bits = 0; std::memcpy(&bits, &one, 4);
+        unsigned bars = 0, calls = 0, failed = 0;
+        for (const uint32_t scene : scenes) {
+            uint32_t bar = 0;
+            if (!rf.IsA(rf.ClassOf(scene), sceneCls) || !rf.U32(scene + oBar, &bar) || !alive(bar)) continue;
+            ++bars;
+            for (uint32_t i = 0; i < 6; ++i) {
+                uint32_t btn = 0, bg = 0;
+                if (!rf.U32(bar + oButtons + 4 * i, &btn) || !alive(btn) || !rf.U32(btn + oBg, &bg) || !alive(bg)) continue;
+                if (CallNamed(eng, bg, "SetOpacity", {{"NewOpacity", bits, 4}})) ++calls; else ++failed;
+            }
+        }
+        if (calls && barLogSig_ != buttonBarRestore_.seen) {
+            barLogSig_ = buttonBarRestore_.seen;
+            MevrGameLog("[button-bar] подложки кнопок возвращены: сцен с панелью=%u вызовов SetOpacity(1)=%u неудач=%u", bars, calls, failed);
+        } else if (failed && barFailLogged_++ < 4) MevrGameLog("[button-bar] SetOpacity(1) не вызван: неудач=%u", failed);
+    }
     void RefreshNativeModal(EngineLink& eng) {
         std::vector<uint32_t> scenes;if(!ActiveScenes(eng,scenes)){tutorialHints_.Invalidate();lastSettingsScene_=0;g_nativePauseOverlayOwner=0;g_nativeModal=0;return;}
         uint32_t modal=0;for(auto scene:scenes)if(mevr::NativeCloseFunction(SceneKind(eng,scene))||rfSceneName(eng,scene)=="TdUIScene_MessageBox")modal=scene;   // MessageBox (конец обучения «продолжить») — тоже плашка в мире под указку: 31.10 кнопку нельзя было нажать
@@ -4190,6 +4697,7 @@ private:
         tutorialHints_.Update(eng,scenes);
         const uint32_t settingsScene = scenes.empty() ? 0 : scenes.back();
         const uint64_t now = GetTickCount64();
+        if (buttonBarRestore_.Step(signature, now)) RestoreButtonBarBackgrounds(eng, scenes);   // 08.12: красные подложки кнопок при подключённом vpad
         // T-829798AE: реальный клик по «Настройки VR» = игра открыла TdUIScene_ControlsSettings (classname
         // ровно из UC; rfSceneName() = ClassName) при активной исходной панели Main/Pause options.
         // Штатным OnCloseScene сцены закрываем её и просим хост открыть VR-настройки (флаг-файл).
@@ -4207,7 +4715,36 @@ private:
                 // закрывается и хост-оверлей не открывается; сохранение — сигнал \MeVR\nativevr.set, файл
                 // params_live.txt остаётся за хостом. При Blocked внутри — прежний путь как аварийный.
                 const bool msgBox = std::find(names.begin(), names.end(), "TdUIScene_MessageBox") != names.end();
-                RunNativeVrSettings(eng, vrScene, msgBox);
+                // 07.12 днём (пользователь: «сделай настройки VR по подобию Video»): кнопка VR Settings открывает штатно Controls —
+                // закрываем её и открываем сцену Video тем же штатным вызовом, что кнопка Video (MainMenu.OnVideoSettings /
+                // PauseOptions.OnOpenVideoSettings); эта сцена Video — наша (RunNativeVrVideo). Прежний экран на Controls —
+                // MEVR_VR_CONTROLS=1 (откат без пересборки).
+                static const bool useControls = std::getenv("MEVR_VR_CONTROLS") != nullptr;
+                if (useControls || (vrVideoFailed_ && !videoOpen_)) RunNativeVrSettings(eng, vrScene, msgBox);
+                else {
+                    static uint32_t redirected = 0, videoScene = 0; static uint64_t videoPending = 0;
+                    if (vrScene && vrScene != redirected) {
+                        redirected = vrScene;
+                        const bool closed = CallNamed(eng, vrScene, "OnCloseScene", {});
+                        uint32_t parent = 0; const char* fn = nullptr;
+                        for (size_t i = 0; i < names.size() && !parent; ++i) {
+                            if (names[i] == "TdUIScene_PauseOptions") { parent = scenes[i]; fn = "OnOpenVideoSettings"; }
+                            else if (names[i] == "TdUIScene_MainMenu") { parent = scenes[i]; fn = "OnVideoSettings"; }
+                        }
+                        const bool opened = parent && CallNamed(eng, parent, fn, {});
+                        videoPending = opened ? now : 0;
+                        MevrGameLog("[vr-video] вход: Controls закрыта=%d, Video открыта через %s=%d", (int)closed, fn ? fn : "-", (int)opened);
+                    }
+                    if (!vrScene) redirected = 0;   // следующий заход — снова перенаправить (адрес сцены может повториться)
+                    uint32_t vs = 0;
+                    for (size_t i = 0; i < names.size() && !vs; ++i)
+                        if (names[i] == "TdUIScene_VideoSettingsPC" && (scenes[i] == videoScene || (videoPending && now - videoPending < 3000))) vs = scenes[i];
+                    if (vs) { videoScene = vs; videoPending = 0; } else videoScene = 0;
+                    if (videoPending && now - videoPending >= 3000) videoPending = 0;
+                    videoOpen_ = videoScene != 0;
+                    uint32_t msgBoxScene = 0; for (size_t i = 0; i < names.size(); ++i) if (names[i] == "TdUIScene_MessageBox") msgBoxScene = scenes[i];
+                    RunNativeVrVideo(eng, videoScene, msgBox, msgBoxScene);
+                }
             } else if (vrReq_.Step(vrScene != 0, vrScene, now) == mevr::NativeVrEntryRequest::Act::Request) {
                 // OnCloseScene(optional SceneAnim) — опциональный параметр остаётся нулём в buf CallNamed.
                 // Хосту запрос отправляем только если сцена закрылась: иначе под VR-меню осталась геймпад-сцена.
@@ -4315,17 +4852,22 @@ private:
             }
             MevrGameLog("[cp] итого %d (класс=%08x name@%d)", lines, (unsigned)cp, oName); return;
         }
+        RunConsole(eng, line, "devcmd");
+    }
+    // Консольная команда движка через PlayerController.ConsoleCommand (ProcessEvent). tag — префикс лога.
+    bool RunConsole(EngineLink& eng, const char* line, const char* tag) {
+        auto& rf = eng.refl(); const size_t n = strlen(line); if (!n || n > 230) return false;
         const uint32_t ctrl = eng.ctrl(), pc = rf.FindClass("PlayerController"), fn = pc ? rf.FindFunction(pc, "ConsoleCommand") : 0; uint32_t vt = 0, pe = 0;
         if (ctrl) { rf.U32(ctrl, &vt); rf.U32(vt + 61 * 4, &pe); }
-        if (!ctrl || !fn || !pe) { MevrGameLog("[devcmd] отказ: нет PlayerController/ConsoleCommand"); return; }
+        if (!ctrl || !fn || !pe) { MevrGameLog("[%s] отказ: нет PlayerController/ConsoleCommand", tag); return false; }
         int oCmd = -1, total = 0; uint32_t head = 0; rf.U32(fn + 0x4C, &head);
         for (uint32_t c = head, k = 0; c && k < 8; ++k) { uint32_t off = 0, es = 0; rf.U32(c + 0x64, &off); rf.U32(c + 0x48, &es);
             if (rf.ClassName(c).find("Property") == std::string::npos) break;
             if (rf.ObjName(c) == "Command") oCmd = (int)off; total = (int)(off + es) > total ? (int)(off + es) : total; uint32_t nx = 0; if (!rf.U32(c + 0x40, &nx)) break; c = nx; }
-        if (oCmd < 0 || total > 64) { MevrGameLog("[devcmd] отказ: сигнатура ConsoleCommand (Command@%d размер=%d)", oCmd, total); return; }
+        if (oCmd < 0 || total > 64) { MevrGameLog("[%s] отказ: сигнатура ConsoleCommand (Command@%d размер=%d)", tag, oCmd, total); return false; }
         static wchar_t cmd[240]; for (size_t k = 0; k <= n; ++k) cmd[k] = (wchar_t)(unsigned char)line[k];
         unsigned char buf[64] = {}; const uint32_t fs[3] = {(uint32_t)(uintptr_t)cmd, (uint32_t)(n + 1), (uint32_t)(n + 1)}; std::memcpy(buf + oCmd, fs, 12);
-        const bool ok = RawCall(pe, ctrl, fn, buf); MevrGameLog("[devcmd] '%s' -> %s", line, ok ? "вызван без исключения" : "ИСКЛЮЧЕНИЕ");
+        const bool ok = RawCall(pe, ctrl, fn, buf); MevrGameLog("[%s] '%s' -> %s", tag, line, ok ? "вызван без исключения" : "ИСКЛЮЧЕНИЕ"); return ok;
     }
     void TutNotify(EngineLink& eng, uint32_t pawn, int move, int evt) {
         if (tutOff_ < 0 || !tutCls_) return;
@@ -4413,7 +4955,9 @@ private:
         if (clipLogN_++ < 6000) MevrGameLog("[animclip] стоп слот %d out=%.2f", slot, blendOut);
     }
     // ---- Анимации тела (режиссёр — core/body_anim.hpp; здесь вход состояния и вызовы игры)
-    mevr::BodyAnim bodyAnim_; bool onPipe_ = false, zipNow_ = false, strikeAirF_ = false, strikeSlideF_ = false, strikeLowF_ = false;
+    int vrVideoFailStreak_ = 0;   // 08.12: подряд несобранных экранов Video; успех сбрасывает
+    bool vrVideoFailed_ = false, videoOpen_ = false;   // 07.12: экран VR Settings на сцене Video не собрался — дальше прежний на Controls
+    mevr::BodyAnim bodyAnim_; bool legPrevClimb_ = false, onPipe_ = false, zipNow_ = false, strikeAirF_ = false, strikeSlideF_ = false, strikeLowF_ = false;
     double zipDropUU_ = 0.0, airDropUU_ = 0.0, softDipM_ = 0.30; bool animHangOn_ = false, animBalOn_ = true, animVaultOn_ = true, fallFxOn_ = true; float extraDropSm_ = 0.f; double wallPushUU_ = 12.0; float wallPushSm_ = 0.f;   // воллран: меш уводится от стены (ноги не в стене), см; знак — сторона стены
     void BodyAnimTick(EngineLink& eng, uint32_t pawn, const mevr::DriveOut& o, const trav::Events& ev, double dt) {
         static DWORD tOff = 0; static bool off = false; const DWORD nw = GetTickCount(); if (nw - tOff > 500) { tOff = nw; off = FileExists(L"\\MeVR\\animclip.off"); }
@@ -4779,7 +5323,10 @@ private:
                         for (uint32_t q = 0; d2 && q < n2 && q < 20; ++q) { uint32_t lv = 0, nmi = 0; rf.U32(d2 + q * 12, &lv); rf.U32(d2 + q * 12 + 4, &nmi); if (!lv || !ObjAlive(eng, lv)) continue; std::string fl; for (const auto& m : rf.Members(lcl)) { if (m.cls != "BoolProperty") continue; uint32_t bb = 0; if (rf.U32(lv + m.off, &bb)) { fl += m.name.substr(1); fl += (bb & m.mask) ? "=1 " : "=0 "; } }
                             const int ll = rf.PropOffset(lcl, "LoadedLevel"); uint32_t lvv = 0; if (ll >= 0) rf.U32(lv + ll, &lvv); MevrGameLog("[mls] %08x уровень '%s' LoadedLevel=%08x %s", o, nmi ? rf.Name(nmi).c_str() : "-", lvv, fl.c_str()); } }
                     if (ac > 100000) continue; if (cnLast_[i].first != ac || cnLast_[i].second != bv) { cnLast_[i] = {ac, bv}; MevrGameLog("[node] %s (%08x) ActivateCount=%u bActive=%u", rf.ObjName(o).c_str(), o, ac, bv); } } } }
-        {   // сводка стриминга крыши и играющих матинэ: лог только при изменении
+        // 07.12 днём (лаги, мозговой штурм GLM/Codex по логу 18:56: [spike] gamectl 340 раз, ~5,6 мс ровно раз в 1 с): сводка ниже — чистая
+        // диагностика (два полных прохода GObjects в секунду ради строк [watch]); по умолчанию выключена, MEVR_WATCH=1 — включить.
+        static const bool watchDiag = std::getenv("MEVR_WATCH") != nullptr;
+        if (watchDiag) {   // сводка стриминга крыши и играющих матинэ: лог только при изменении
             static int lastS = -1, lastP = -1; int sc2 = 0, pl2 = 0; const uint32_t lc = rf.FindClass("LevelStreaming"), ic = rf.FindClass("SeqAct_Interp");
             const int sb = lc ? rf.PropOffset(lc, "bShouldBeLoaded") : -1; const int pk = lc ? rf.PropOffset(lc, "PackageName") : -1; (void)sb; (void)pk;
             if (ic) { uint32_t bo = 0, bm = 0; if (rf.BoolLoc(0, ic, "bIsPlaying", &bo, &bm)) for (uint32_t i = 0; i < rf.NumObjects(); ++i) { const uint32_t ob = rf.Obj(i); if (!ob || rf.ClassOf(ob) != ic) continue; uint32_t v = 0; if (rf.U32(ob + bo, &v) && (v & bm)) ++pl2; } }
@@ -5210,8 +5757,8 @@ private:
     static void CancelArmPose(){sLatePose_.valid=false;sPoseLease_.Cancel();sMesh1p_=0;sTorsoHeading_.Reset();for(auto& arm:sArm_)arm.on=false;for(auto& twist:sTwistHistory_)twist.Reset();for(auto& history:sControllerHistory_)history.Reset();for(auto& e:sHandExtrap_)e.Reset();armPoseMail.Write({});}
     // Команда рукам из игрового тика (тот же поток, что и хук позы): мир UE, см
     // Поза кисти на хвате уступа (core/grip_pose.hpp): игровой поток считает, OnPose (render) и AfterNativeTransform читают. Выключатель: файл MeVR/grip.nopose
-    struct GripMail { bool have = false; float lock = 0.f, wrist[3] = {}, fingers[3] = {}, palm[3] = {}, curl[5] = {}, js[4] = {1, 1, 1, 1}; };
-    static inline GripMail sGripMail_[2]; static inline bool sGripPoseOn_ = true, sGripShapeOn_ = true; static inline double sGripShiftM_ = 0.0;   // сдвиг окна выпрямления, м (0 — окно 0…20 см над плечом)
+    struct GripMail { bool have = false, pipe = false; float lock = 0.f, wrist[3] = {}, fingers[3] = {}, palm[3] = {}, curl[5] = {}, js[4] = {1, 1, 1, 1}, axis[3] = {}, pipeR = 0.f; };   // pipe: ось трубы и радиус (UE, см) — ориентация кисти от контроллера
+    static inline GripMail sGripMail_[2]; static inline volatile bool sPipeCtrlRot_ = true; static inline bool sGripPoseOn_ = true, sGripShapeOn_ = true; static inline double sGripShiftM_ = 0.0;   // сдвиг окна выпрямления, м (0 — окно 0…20 см над плечом)
     static_assert(int(trav::Traversal::GripPlane) == 1 && int(trav::Traversal::GripEdge) == 2, "grip_pose.hpp ждёт те же коды типов хвата");
     void UpdateGripPose() {
         static uint64_t last = 0; const uint64_t now = GetTickCount64();
@@ -5233,7 +5780,19 @@ private:
                 static double sm[2] = {0, 0};   // сглаженная прямизна: растёт не быстрее 1/straightSec
                 const double raw = mevr::grip::Compute(int(t.gripKindOf(h)), {a.x, a.y, a.z}, {n.x, n.y, n.z}, d, prm).straight;
                 sm[h] = g.lock > 0.f ? mevr::grip::RiseLimit(sm[h], raw, dt, prm.straightSec) : raw;
-                const auto p = mevr::grip::Compute(int(t.gripKindOf(h)), {a.x, a.y, a.z}, {n.x, n.y, n.z}, d, prm, sm[h], sGripShapeOn_ ? t.gripEdgeInfoOf(h).shape : 0, &n3v);
+                auto p = mevr::grip::Compute(int(t.gripKindOf(h)), {a.x, a.y, a.z}, {n.x, n.y, n.z}, d, prm, sm[h], sGripShapeOn_ ? t.gripEdgeInfoOf(h).shape : 0, &n3v);
+                if (t.gripKindOf(h) == trav::Traversal::GripPipe) {   // труба: ладонь обхватывает цилиндр на своей стороне (core/pipe_grip.hpp); сторона руки фиксируется на входе в позу
+                    static mevr::grip::Vec side[2], toPl[2];
+                    const int o = 1 - h; const auto& sh = core_->shoulderWorld[h]; const auto& so = core_->shoulderWorld[o];
+                    if (g.lock <= 0.f) {
+                        side[h] = core_->shoulderWorldOk[h] && core_->shoulderWorldOk[o] ? mevr::grip::Vec{sh.x - so.x, 0, sh.z - so.z} : mevr::grip::Vec{core_->handWorld[h].x - a.x, 0, core_->handWorld[h].z - a.z};
+                        toPl[h] = core_->shoulderWorldOk[h] && core_->shoulderWorldOk[o] ? mevr::grip::Vec{(sh.x + so.x) * 0.5 - a.x, 0, (sh.z + so.z) * 0.5 - a.z} : mevr::grip::Vec{n.x, 0, n.z};
+                    }
+                    p = mevr::pipe::Compute({a.x, a.y, a.z}, {n.x, n.y, n.z}, t.params().pipeRadius, toPl[h], side[h]);
+                    const double r = t.params().pipeRadius, nl = std::hypot(n.x, n.z);
+                    if (nl > 1e-6) { const double axx = a.x - n.x / nl * r, axz = a.z - n.z / nl * r;   // Traversal (м) -> UE (см)
+                        g.axis[0] = float(-axz * 100.0); g.axis[1] = float(axx * 100.0); g.axis[2] = float(a.y * 100.0); g.pipeR = float(r * 100.0); g.pipe = true; }
+                } else g.pipe = false;
                 if (p.on) {   // Traversal (м) -> UE (см): x=-z, y=x, z=y
                     g.wrist[0] = float(-p.wrist.z * 100.0); g.wrist[1] = float(p.wrist.x * 100.0); g.wrist[2] = float(p.wrist.y * 100.0);
                     g.fingers[0] = float(-p.fingers.z); g.fingers[1] = float(p.fingers.x); g.fingers[2] = float(p.fingers.y);
@@ -5268,71 +5827,58 @@ private:
     static inline double sLegBackBlend_ = 0.0; static inline ULONGLONG sLegBackStamp_ = 0;
     static inline float sLegBackFwdX_ = 0, sLegBackFwdZ_ = 0;   // горизонтальный взгляд (UE), захваченный в кадре вторжения
     static inline float sLegFwdX_ = 0, sLegFwdZ_ = 0;           // свежий горизонтальный взгляд из тика драйва
+    // 07.12 (спека ME_LEG_CLAMP_SWING_2026_12_07): кости больше не переносятся по одной (рвало меш — снимки пользователя
+    // «ноги ломаются при поджатии», «тело тянется вперёд при посадке»). Таз у глаз — сдвиг всех 74 костей одним вектором;
+    // нога — поворот целиком (позиции и оси костей) вокруг бедра «назад-вниз» на минимальный угол, ввод мгновенный, возврат ~8/с.
+    // В кувырке и 0,35 с после посадки с падения клэмп молчит.
+    static inline double sLegSwing_[2] = {0.0, 0.0};
+    static inline ULONGLONG sLegRollT_ = 0, sLegLandT_ = 0; static inline double sLegRollDur_ = 1.27;
     static void LegEyeClamp(uint32_t self, uint32_t dat) {
         if (sLegEyeR_ <= 0.f || !sLegEyeOk_ || sOffL2W_ < 0 || IsBadReadPtr(reinterpret_cast<void*>(self + sOffL2W_), 64)) return;
-        if (GetTickCount64() - sLegEyeStamp_ > 500) return;   // свежий геймплейный тик
+        const ULONGLONG n64 = GetTickCount64();
+        if (n64 - sLegEyeStamp_ > 500) return;   // свежий геймплейный тик
+        if (mevr::LegClampQuiet(sLegRollT_ ? (n64 - sLegRollT_) * 0.001 : -1.0, sLegRollDur_, sLegLandT_ ? (n64 - sLegLandT_) * 0.001 : -1.0)) { sLegSwing_[0] = sLegSwing_[1] = 0.0; sLegBackStamp_ = n64; return; }
         const float* L = reinterpret_cast<const float*>(self + sOffL2W_);   // FMatrix LocalToWorld (как SolveArms)
         const float rx[3] = {L[0], L[1], L[2]}, ry[3] = {L[4], L[5], L[6]}, rz[3] = {L[8], L[9], L[10]}, T[3] = {L[12], L[13], L[14]};
         const float lx = rx[0] * rx[0] + rx[1] * rx[1] + rx[2] * rx[2], ly = ry[0] * ry[0] + ry[1] * ry[1] + ry[2] * ry[2], lz = rz[0] * rz[0] + rz[1] * rz[1] + rz[2] * rz[2];
         if (!(lx > 1e-3f && ly > 1e-3f && lz > 1e-3f) || !(std::isfinite(T[0]) && std::isfinite(T[1]) && std::isfinite(T[2]))) return;
-        static const int kLeg[11] = {1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};   // ME74: 1=Hips (таз!) + бедро/колено/стопа/пальцы/роллы L,R (22.11 вечер: таз в клэмпе — без него бедро-меш оставался в кадре)
-        const double R = sLegEyeR_;
+        auto toW = [&](const float* f) { return mevr::LegEyePoint{T[0] + rx[0] * f[12] + ry[0] * f[13] + rz[0] * f[14], T[1] + rx[1] * f[12] + ry[1] * f[13] + rz[1] * f[14], T[2] + rx[2] * f[12] + ry[2] * f[13] + rz[2] * f[14]}; };
+        auto dirW = [&](const float* a) { return mevr::LegEyePoint{rx[0] * a[0] + ry[0] * a[1] + rz[0] * a[2], rx[1] * a[0] + ry[1] * a[1] + rz[1] * a[2], rx[2] * a[0] + ry[2] * a[1] + rz[2] * a[2]}; };
+        auto toC = [&](double dx, double dy, double dz, float* out) { out[0] = (float)((rx[0] * dx + rx[1] * dy + rx[2] * dz) / lx); out[1] = (float)((ry[0] * dx + ry[1] * dy + ry[2] * dz) / ly); out[2] = (float)((rz[0] * dx + rz[1] * dy + rz[2] * dz) / lz); };
+        auto fin = [](const float* f) { return std::isfinite(f[12]) && std::isfinite(f[13]) && std::isfinite(f[14]); };
         const mevr::LegEyePoint eye{sLegEyeX_, sLegEyeY_, sLegEyeZ_};
+        const bool airNow = sLegAir_ || (n64 - sLegAirStamp_ < 350);   // окно вис→уступ (посадку с падения глушит LegClampQuiet)
+        mevr::LegSwingCfg cfg; cfg.r = sLegEyeR_; cfg.air = airNow && sLegBelowR_ > 0.f; cfg.keepBelow = sLegBelowR_;
         const DWORD nw = GetTickCount(); static DWORD logT = 0;
-        // 22.11 «то работает, то нет»: воздух с окном 0.35 с после посадки (переход вис→уступ — кадры прочерка),
-        // горизонтальный радиус 110 (рывок выносит колено и дальше 70), по-костный «за спину» (единые 50 не гарантировали).
-        const ULONGLONG n64pre = GetTickCount64();
-        const bool airNow = sLegAir_ || (n64pre - sLegAirStamp_ < 350);
-        double w10[11][3]; bool ok10[11] = {};
-        bool invasive = false;
-        for (int k = 0; k < 11; ++k) {
-            const int id = kLeg[k]; const bool foot = (id == 6 || id == 7 || id == 11 || id == 12);
-            float* f = reinterpret_cast<float*>(dat + 64u * id);
-            if (!std::isfinite(f[12]) || !std::isfinite(f[13]) || !std::isfinite(f[14])) continue;
-            const float w[3] = {T[0] + rx[0] * f[12] + ry[0] * f[13] + rz[0] * f[14],
-                                T[1] + rx[1] * f[12] + ry[1] * f[13] + rz[1] * f[14],
-                                T[2] + rx[2] * f[12] + ry[2] * f[13] + rz[2] * f[14]};
-            mevr::LegEyeResult r = mevr::LegEyePush({w[0], w[1], w[2]}, eye, R, sLegFloorZ_, 5.0, foot);
-            if (!r.pushed && airNow && sLegBelowR_ > 0.f)   // 22.11 «ноги выше уровня глаз»: в воздухе (с окном) — плоскость
-                r = mevr::LegEyeBelow({w[0], w[1], w[2]}, eye, sLegBelowR_, 110.0, sLegFloorZ_, foot ? 5.0 : 15.0, 40.0);
-            if (r.pushed) invasive = true;
-            const float dx = (float)r.p.x - T[0], dy = (float)r.p.y - T[1], dz = (float)r.p.z - T[2];
-            f[12] = (rx[0] * dx + rx[1] * dy + rx[2] * dz) / lx;
-            f[13] = (ry[0] * dx + ry[1] * dy + ry[2] * dz) / ly;
-            f[14] = (rz[0] * dx + rz[1] * dy + rz[2] * dz) / lz;
-            w10[k][0] = (float)r.p.x; w10[k][1] = (float)r.p.y; w10[k][2] = (float)r.p.z; ok10[k] = true;
-            if (r.pushed) {
-                ++sLegClampCount_;
-                if (nw - logT > 250) { logT = nw; MevrGameLog("[legclamp] кость %d дистанция=%.0f → %.0f uu от глаза%s (всего %u)", id, std::sqrt((w[0] - sLegEyeX_) * (w[0] - sLegEyeX_) + (w[1] - sLegEyeY_) * (w[1] - sLegEyeY_) + (w[2] - sLegEyeZ_) * (w[2] - sLegEyeZ_)), R, r.floorCapped ? ", стопа подрезана полом" : "", sLegClampCount_); }
+        // 1) таз: весь скелет одним сдвигом (ME74: 1 = Hips)
+        double shiftLen = 0.0;
+        { float* H = reinterpret_cast<float*>(dat + 64u * 1u);
+          if (fin(H)) { const mevr::LegEyePoint d = mevr::LegHipsShift(toW(H), eye, cfg, sLegFloorZ_);
+              shiftLen = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+              if (shiftLen > 1e-3 && std::isfinite(shiftLen)) { float c[3]; toC(d.x, d.y, d.z, c);
+                  for (uint32_t id = 0; id < 74; ++id) { float* f = reinterpret_cast<float*>(dat + 64u * id); f[12] += c[0]; f[13] += c[1]; f[14] += c[2]; } }
+              else shiftLen = 0.0; } }
+        // 2) ноги: поворот целиком вокруг бедра (ME74: 4 LeftUpLeg, 5 Leg, 6 Foot, 7 Toe, 8 UpLegRoll; 9..13 правая)
+        double dtB = 0.016; if (sLegBackStamp_) dtB = std::min(0.05, (n64 - sLegBackStamp_) * 0.001); sLegBackStamp_ = n64;
+        const double fx = sLegFwdX_, fy = sLegFwdZ_;
+        static const int kLegs[2][5] = {{4, 5, 6, 7, 8}, {9, 10, 11, 12, 13}};
+        for (int lg = 0; lg < 2; ++lg) {
+            float* fb[5]; bool ok = true; for (int k = 0; k < 5; ++k) { fb[k] = reinterpret_cast<float*>(dat + 64u * kLegs[lg][k]); ok = ok && fin(fb[k]); }
+            if (!ok) continue;
+            const mevr::LegEyePoint hip = toW(fb[0]); mevr::LegEyePoint pts[4]; for (int k = 0; k < 4; ++k) pts[k] = toW(fb[k + 1]);
+            const double found = mevr::LegSwingAngle(hip, pts, 4, eye, fx, fy, cfg);
+            double ang = std::max(found, sLegSwing_[lg] * std::exp(-dtB * 8.0)); if (ang < 0.005) ang = 0.0;
+            sLegSwing_[lg] = ang; if (ang == 0.0) continue;
+            for (int k = 0; k < 5; ++k) {
+                float* f = fb[k];
+                const mevr::LegEyePoint w = mevr::LegSwingRotate(k == 0 ? hip : pts[k - 1], hip, fx, fy, ang);
+                toC(w.x - T[0], w.y - T[1], w.z - T[2], f + 12);
+                for (int r = 0; r < 3; ++r) { const mevr::LegEyePoint a = mevr::LegSwingRotate(dirW(f + 4 * r), {0, 0, 0}, fx, fy, ang); toC(a.x, a.y, a.z, f + 4 * r); }
             }
+            if (found > 0.0) ++sLegClampCount_;
         }
-        // «за спину»: захват — мгновенно blend=1 (иначе первые кадры рывка остались бы без защиты);
-        // без вторжения — плавный возврат ~8/с. По-костный сдвиг: каждая кость гарантированно за плоскостью камеры.
-        const ULONGLONG n64 = GetTickCount64();
-        double dtB = 0.016; if (sLegBackStamp_) dtB = std::min(0.05, (n64 - sLegBackStamp_) * 0.001);
-        sLegBackStamp_ = n64;
-        if (invasive && airNow) {
-            sLegBackBlend_ = 1.0;
-            const float fl = std::sqrt(sLegFwdX_ * sLegFwdX_ + sLegFwdZ_ * sLegFwdZ_);
-            if (fl > 1e-4f) { sLegBackFwdX_ = sLegFwdX_ / fl; sLegBackFwdZ_ = sLegFwdZ_ / fl; }
-        } else if (sLegBackBlend_ > 0.0) {
-            sLegBackBlend_ *= std::exp(-dtB * 8.0);
-            if (sLegBackBlend_ < 0.02) sLegBackBlend_ = 0.0;
-        }
-        if (sLegBackBlend_ > 0.0 && (sLegBackFwdX_ != 0.f || sLegBackFwdZ_ != 0.f)) {
-            for (int k = 0; k < 11; ++k) {
-                if (!ok10[k]) continue;
-                const int id = kLeg[k];
-                float* f = reinterpret_cast<float*>(dat + 64u * id);
-                const mevr::LegEyeResult b = mevr::LegEyeBack({w10[k][0], w10[k][1], w10[k][2]}, eye,
-                                                              sLegBackFwdX_, sLegBackFwdZ_, 30.0, sLegBackBlend_);
-                if (!b.pushed) continue;
-                const float dx = (float)b.p.x - T[0], dy = (float)b.p.y - T[1], dz = (float)b.p.z - T[2];
-                f[12] = (rx[0] * dx + rx[1] * dy + rx[2] * dz) / lx;
-                f[13] = (ry[0] * dx + ry[1] * dy + ry[2] * dz) / ly;
-                f[14] = (rz[0] * dx + rz[1] * dy + rz[2] * dz) / lz;
-            }
-        }
+        if ((shiftLen > 0.0 || sLegSwing_[0] > 0.0 || sLegSwing_[1] > 0.0) && nw - logT > 250) { logT = nw;
+            MevrGameLog("[legclamp] таз: сдвиг скелета %.0f uu | ноги: поворот L=%.0f° R=%.0f° | воздух=%d (всего %u)", shiftLen, sLegSwing_[0] * 57.2958, sLegSwing_[1] * 57.2958, (int)airNow, sLegClampCount_); }
     }
     // Затвор: кость Wep_Slide сдвигаем назад вдоль ствола (Wep_Slide -> Wep_Flash) на WeaponProbe::sSlideOff; покой берём из первых кадров без сдвига
     static void OnWeaponPose(uint32_t self) {
@@ -5405,9 +5951,23 @@ private:
             c.on=visual.valid&&CalibrateHandWeapon(mevr::ScaleHandOffsets(sHandCalibration_.hand[h],meshScale),w,f,p,h,false);if(!c.on)continue;
             c.wrist[0]=w.x;c.wrist[1]=w.y;c.wrist[2]=w.z;c.fingers[0]=f.x;c.fingers[1]=f.y;c.fingers[2]=f.z;c.palm[0]=p.x;c.palm[1]=p.y;c.palm[2]=p.z;
             {const GripMail g=sGripMail_[h];if(g.have&&g.lock>0.f){   // хват уступа: кисть снапится к точке хвата, ориентация задана опорой и не вращается от контроллера; вход/выход по lock
-                const double L=g.lock;for(int k=0;k<3;++k)c.wrist[k]+=(g.wrist[k]-c.wrist[k])*L;
+                const double L=g.lock;
+                if(g.pipe&&sPipeCtrlRot_){   // 08.12 (2) труба: жёсткая поза хвата, единственная свобода — поворот вокруг оси трубы (UE z, «только yaw»).
+                    // Угол — куда контроллер ушёл вокруг трубы от точки хвата, не больше 35°; ориентация от контроллера не берётся (кисть не выворачивается).
+                    const double wb=7.0;
+                    const double gx=g.wrist[0]+g.fingers[0]*wb-g.axis[0],gy=g.wrist[1]+g.fingers[1]*wb-g.axis[1];
+                    const double cx=c.wrist[0]+c.fingers[0]*wb-g.axis[0],cy=c.wrist[1]+c.fingers[1]*wb-g.axis[1];
+                    double ang=0;if(std::hypot(gx,gy)>1e-3&&std::hypot(cx,cy)>1e-3)ang=std::clamp(std::atan2(gx*cy-gy*cx,gx*cx+gy*cy),-0.6109,0.6109);
+                    const double ca=std::cos(ang),sa=std::sin(ang);
+                    double W[3]={g.wrist[0]-g.axis[0],g.wrist[1]-g.axis[1],g.wrist[2]},F[3]={g.fingers[0],g.fingers[1],g.fingers[2]},P[3]={g.palm[0],g.palm[1],g.palm[2]};
+                    auto rz=[&](double* v){const double x=v[0]*ca-v[1]*sa,y=v[0]*sa+v[1]*ca;v[0]=x;v[1]=y;};rz(W);rz(F);rz(P);W[0]+=g.axis[0];W[1]+=g.axis[1];
+                    for(int k=0;k<3;++k)c.wrist[k]+=(W[k]-c.wrist[k])*L;
+                    const auto bf=mevr::grip::BlendDir({c.fingers[0],c.fingers[1],c.fingers[2]},{F[0],F[1],F[2]},L),bp=mevr::grip::BlendDir({c.palm[0],c.palm[1],c.palm[2]},{P[0],P[1],P[2]},L);
+                    c.fingers[0]=bf.x;c.fingers[1]=bf.y;c.fingers[2]=bf.z;c.palm[0]=bp.x;c.palm[1]=bp.y;c.palm[2]=bp.z;
+                }else{
+                for(int k=0;k<3;++k)c.wrist[k]+=(g.wrist[k]-c.wrist[k])*L;
                 const auto bf=mevr::grip::BlendDir({c.fingers[0],c.fingers[1],c.fingers[2]},{g.fingers[0],g.fingers[1],g.fingers[2]},L),bp=mevr::grip::BlendDir({c.palm[0],c.palm[1],c.palm[2]},{g.palm[0],g.palm[1],g.palm[2]},L);
-                c.fingers[0]=bf.x;c.fingers[1]=bf.y;c.fingers[2]=bf.z;c.palm[0]=bp.x;c.palm[1]=bp.y;c.palm[2]=bp.z;}}
+                c.fingers[0]=bf.x;c.fingers[1]=bf.y;c.fingers[2]=bf.z;c.palm[0]=bp.x;c.palm[1]=bp.y;c.palm[2]=bp.z;}}}
             c.shOk=true;c.shoulder[0]=-visual.shoulder.z*100;c.shoulder[1]=visual.shoulder.x*100;c.shoulder[2]=visual.shoulder.y*100;
             c.pole[0]=-visual.elbowPole.z;c.pole[1]=visual.elbowPole.x;c.pole[2]=visual.elbowPole.y;
             c.head[0]=-visual.head.z*100;c.head[1]=visual.head.x*100;c.head[2]=visual.head.y*100;   // только для измерения расстояния локоть-голова в [armgeom]
@@ -5651,7 +6211,7 @@ private:
         uint32_t m = 0; if (o1p >= 0) rf.U32(pawn + o1p, &m);
         if(!m||!ValidateArmRig(eng,pawn,m)){CancelArmPose();return;}
         sMesh1p_ = m;sPoseLease_.Begin(pawn,m,GetTickCount64());ticksForPose_=ticks;
-        static DWORD tf = 0; if (GetTickCount() - tf > 500) { tf = GetTickCount(); sPoke_ = FileExists(L"\\MeVR\\skel.poke"); sArmOn_ = !FileExists(L"\\MeVR\\arm.off"); sFistOn_ = !FileExists(L"\\MeVR\\fist.off"); sArmRot_ = !FileExists(L"\\MeVR\\arm.norot"); sArmPin_ = !FileExists(L"\\MeVR\\arm.nopin"); sGripPoseOn_ = !FileExists(L"\\MeVR\\grip.nopose"); sGripShapeOn_ = !FileExists(L"\\MeVR\\grip.noshape"); sHandExtrapOn_ = !FileExists(L"\\MeVR\\handextrap.off"); }
+        static DWORD tf = 0; if (GetTickCount() - tf > 500) { tf = GetTickCount(); sPoke_ = FileExists(L"\\MeVR\\skel.poke"); sPipeCtrlRot_ = !FileExists(L"\\MeVR\\pipe.rigid"); sArmOn_ = !FileExists(L"\\MeVR\\arm.off"); sFistOn_ = !FileExists(L"\\MeVR\\fist.off"); sArmRot_ = !FileExists(L"\\MeVR\\arm.norot"); sArmPin_ = !FileExists(L"\\MeVR\\arm.nopin"); sGripPoseOn_ = !FileExists(L"\\MeVR\\grip.nopose"); sGripShapeOn_ = !FileExists(L"\\MeVR\\grip.noshape"); sHandExtrapOn_ = !FileExists(L"\\MeVR\\handextrap.off"); }
         UpdateGripPose();
         const int leadHand = mevr::WeaponLeadHand(WeaponProbe::sHeldMask.load());
         for (int hi = 0; hi < 2; ++hi) { const int h = leadHand ^ hi;   // Цели OnPose из метров Traversal в сантиметры UE.
@@ -5796,12 +6356,12 @@ private:
         return sg;
     }
     void ScanLadders(EngineLink& eng) {
-        bars_.clear(); ldSig_ = LadderSig(eng);
+        bars_.clear(); pipes_.clear(); ldSig_ = LadderSig(eng);
         auto& rf = eng.refl();
         const uint32_t base = rf.FindClass("TdLadderVolume"); if (!base || !world_) return;
         const int oSteps = rf.PropOffset(base, "LadderSteps"); if (oSteps < 0) return;
         const int oPawnLoc = rf.PropOffset(base, "PawnLadderLocations");
-        for (uint32_t i = 0; i < rf.NumObjects() && bars_.size() < 16; ++i) {
+        for (uint32_t i = 0; i < rf.NumObjects() && bars_.size() < 48; ++i) {   // 16 обрезало часть труб/лестниц больших уровней (Edge_p)
             const uint32_t o = rf.Obj(i); if (!o) continue;
             const uint32_t c = rf.ClassOf(o); if (!c || !rf.IsA(c, base) || rf.ObjName(o).find("Default__") == 0) continue;
             uint32_t dat = 0, num = 0; rf.U32(o + oSteps, &dat); rf.U32(o + oSteps + 4, &num);
@@ -5842,6 +6402,7 @@ private:
                         if (world_->rayFirst({mid.x + lx + tnx * 1.0, mid.y, mid.z + lz + tnz * 1.0}, {mid.x + lx - tnx * 0.6, mid.y, mid.z + lz - tnz * 0.6}, wp, wn2)) hits.push_back({lat, (wp.x - mid.x - lx) * tnx + (wp.z - mid.z - lz) * tnz}); }
                     barDepth = mevr::LadderBarDepth(ladType, hits); bdx = tnx; bdz = tnz; byNormal = true; } }
             double cx = byNormal ? mid.x + bdx * barDepth : hitSurf ? hit.x - bdx * 0.03 : mid.x + bdx * (bestD - 0.22), cz = byNormal ? mid.z + bdz * barDepth : hitSurf ? hit.z - bdz * 0.03 : mid.z + bdz * (bestD - 0.22), halfW = 0.35;
+            const double pipeLx = cx, pipeLz = cz;   // труба: линия хвата по сплайну ступеней (тело лезет по центру трубы), объём ниже её не сдвигает
             {   // объём TdLadderVolume (Bounds коллизии): центр и полуширина вдоль стены = настоящая ширина лестницы; ±35 см вокруг сплайна ступеней давали руки мимо перекладин (видео 25.10)
                 const int oColl = rf.PropOffset(rf.FindClass("Actor"), "CollisionComponent"); uint32_t comp = 0; float bo[6] = {};
                 if (oColl >= 0 && rf.U32(o + oColl, &comp) && comp) { const int obn = rf.PropOffset(rf.ClassOf(comp), "Bounds"); if (obn >= 0) rf.ReadBytes(comp + obn, bo, 24); }
@@ -5876,10 +6437,14 @@ private:
             b.max = {std::max(cx - px, cx + px) + 0.02, std::max(s0[2], s1[2]) / 100.0 + 0.8, std::max(cz - pz, cz + pz) + 0.02};
             if (byNormal) b = mevr::LadderBarBox({cx, mid.y, cz}, bdx, bdz, 0.0, halfW, std::min(s0[2], s1[2]) / 100.0, std::max(s0[2], s1[2]) / 100.0);
             bars_.push_back(b);
+            if (byNormal && ladType == 1) {   // труба: цилиндр захвата вокруг оси (core/pipe_grip.hpp), высота как у плиты стержня
+                pipes_.push_back({pipeLx, pipeLz, bdx, bdz, std::min(s0[2], s1[2]) / 100.0 - 0.3, std::max(s0[2], s1[2]) / 100.0 + 0.8});
+                MevrGameLog("[pipe] труба %s: линия хвата (%.2f,%.2f) нормаль (%.2f,%.2f) y[%.2f..%.2f] захват %.2f м от оси, радиус %.2f", rf.ObjName(o).c_str(), pipeLx, pipeLz, bdx, bdz, pipes_.back().yLo, pipes_.back().yHi, core_ ? core_->trv().params().pipeGrabR : -1.0, core_ ? core_->trv().params().pipeRadius : -1.0);
+            }
             MevrGameLog("[puppet] лестница %s: по WallNormal=%d тип=%d (0 лестница, 1 труба) нормаль=(%.2f,%.2f) глубина от линии ступеней %.2f м", rf.ObjName(o).c_str(), (int)byNormal, (int)ladType, bdx, bdz, barDepth);
             MevrGameLog("[puppet] лестница %s: %u ступеней, стена %.2f м в (%.2f,%.2f), стержень x[%.2f..%.2f] y[%.2f..%.2f] z[%.2f..%.2f]", rf.ObjName(o).c_str(), num, bestD, bdx, bdz, b.min.x, b.max.x, b.min.y, b.max.y, b.min.z, b.max.z);
         }
-        world_->setBars(&bars_);
+        world_->setBars(&bars_); world_->setPipes(&pipes_);
     }
     bool Init(EngineLink& eng, uint32_t pawn) {
         static DWORD last = 0; const DWORD n = GetTickCount(); if (n - last < 1000) return false; last = n;
